@@ -64,3 +64,37 @@ test('Every report interpolation escapes nested caller-controlled values; no HTM
  assert.ok(!html.includes('<em id=synthetic-marker>'));
  assert.match(html,/Content-Security-Policy/);
 }));
+test('Known prior/current identity spellings and compatibility forms cannot leak through retained evidence IDs',()=>fixture(dir=>{
+ const current=join(dir,'current'),previous=join(dir,'previous');mkdirSync(current);mkdirSync(previous);
+ const asciiAlias='SYNTHETICSTRASSE',compatAlias='FULLWIDTHCANARY';
+ put(current,[row(asciiAlias,'SyntheticStraße',''),row(compatAlias,'ＦＵＬＬＷＩＤＴＨＣＡＮＡＲＹ','')],[st(asciiAlias,'fixture','USER'),st(compatAlias,'fixture','USER')]);
+ put(previous,[row('3',asciiAlias,'')],[st('3','fixture','OTHERUSER')]);
+ const d=loadDataset(current),p=loadDataset(previous),raw=analyze(d,asOf,p),report=anonymiseAnalysis(raw,d,p);
+ for(const output of [JSON.stringify(report),renderMarkdown(report),renderHtml(report)]){
+  assert.ok(!output.toUpperCase().includes(asciiAlias),'Known previous/canonical spelling retained in report');
+  assert.ok(!output.toUpperCase().includes(compatAlias),'Known compatibility-normalized spelling retained in report');
+ }
+ assert.deepEqual(raw.clusters.flatMap(c=>c.docnums).sort(),[compatAlias,asciiAlias].sort());
+ assert.ok(report.clusters.flatMap(c=>c.docnums).includes(pseudonym('PARTNER','SyntheticStraße')));
+ assert.ok(report.clusters.flatMap(c=>c.docnums).includes(pseudonym('PARTNER','ＦＵＬＬＷＩＤＴＨＣＡＮＡＲＹ')));
+ assert.equal(pseudonym('PARTNER',asciiAlias),pseudonym('PARTNER','SyntheticStraße'));
+ const cli=spawnSync(process.execPath,['dist/cli.js','analyze',current,'--previous',previous,'--anonymise','--out',join(dir,'reports'),'--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8'});
+ assert.equal(cli.status,0,cli.stderr);
+ for(const suffix of ['json','html','md'])for(const marker of [asciiAlias,compatAlias]){
+  assert.ok(!readFileSync(join(dir,'reports','idoc-triage-report.'+suffix),'utf8').toUpperCase().includes(marker),suffix);
+ }
+}));
+test('Overlapping known spellings choose the longest token once and preserve unrelated identifiers',()=>fixture(dir=>{
+ const short='OVERLAPCANARY',long='OVERLAPCANARYLONG',keep='UNRELATEDID42';
+ put(dir,[row(long,short,''),row(keep,long,'')],[st(long,'fixture','PARTNER'),st(keep,'fixture','PARTNER')]);
+ const ds=loadDataset(dir),raw=analyze(ds,asOf),report=anonymiseAnalysis(raw,ds);
+ const ids=report.clusters.flatMap(c=>c.docnums);
+ assert.deepEqual(ids.sort(),[pseudonym('PARTNER',long),keep].sort());
+ for(const output of [JSON.stringify(report),renderMarkdown(report),renderHtml(report)]){
+   assert.ok(!output.toUpperCase().includes(short));assert.ok(output.includes(keep));
+   assert.ok(output.includes(pseudonym('PARTNER',long)));
+ }
+ // 'PARTNER' is itself an observed user name, but inserted pseudonyms
+ // must never be recursively scrubbed and remain stable.
+ assert.deepEqual(anonymiseAnalysis(raw,ds),report);
+}));

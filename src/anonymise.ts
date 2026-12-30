@@ -17,9 +17,17 @@ const privateToken=(prefix:string,value:string)=>`${prefix}-${digest(value).slic
  * This is pseudonymisation, NOT a disclosure-safe anonymisation guarantee.
  */
 export function anonymiseAnalysis(a: Analysis, ds: Dataset, previous?:Dataset): Analysis {
-  const names=new Map<string,{raw:string;token:string}>();
+  const names=new Map<string,string>();
+  // Distinct observed spellings may collapse to one canonical identity (e.g.
+  // a case expansion or compatibility-normalized spelling). Retain every
+  // observed and canonical spelling for the textual redaction pattern, while
+  // selecting exactly one stable token for their shared identity.
+  const spellings=new Set<string>();
   const remember=(prefix:string,raw:string)=>{
-    if(raw&&!names.has(canonical(raw)))names.set(canonical(raw),{raw,token:pseudonym(prefix,raw)});
+    if(!raw)return;
+    const key=canonical(raw);
+    if(!names.has(key))names.set(key,pseudonym(prefix,raw));
+    for(const variant of [raw,raw.normalize("NFKC"),key])if(variant)spellings.add(variant);
   };
   for(const data of previous?[ds,previous]:[ds]){
     for(const d of data.idocs)for(const p of [d.sndprn,d.rcvprn,d.partner])remember("PARTNER",p);
@@ -29,9 +37,9 @@ export function anonymiseAnalysis(a: Analysis, ds: Dataset, previous?:Dataset): 
   // Single pass, case-insensitive, longest first; replacement text is never
   // passed through another pattern. Do not rewrite structural JSON keys.
   const escape=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-  const alternatives=[...names.values()].map(n=>n.raw).sort((x,y)=>y.length-x.length).map(raw=>raw.length>=3?escape(raw):`(?<![\\p{L}\\p{N}])${escape(raw)}(?![\\p{L}\\p{N}])`);
+  const alternatives=[...spellings].sort((x,y)=>y.length-x.length).map(raw=>raw.length>=3?escape(raw):`(?<![\\p{L}\\p{N}])${escape(raw)}(?![\\p{L}\\p{N}])`);
   const pattern=alternatives.length?new RegExp(`(?:${alternatives.join("|")})`,"giu"):null;
-  const redact=(value:string)=>pattern?value.replace(pattern,m=>names.get(canonical(m))?.token??"[identity redacted]"):value;
+  const redact=(value:string)=>pattern?value.replace(pattern,m=>names.get(canonical(m))??"[identity redacted]"):value;
   const partner=(value:string)=>value?pseudonym("PARTNER",value):"";
   const ids=(values:string[])=>values.map(redact);
   const related=(d:Analysis["duplicateRisks"][number])=>d.relatedDocnums?ids(d.relatedDocnums):undefined;

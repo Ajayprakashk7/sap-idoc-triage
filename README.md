@@ -203,7 +203,9 @@ status text, replaces normalized signatures and cluster/snapshot keys with
 stable opaque tokens, and tokenizes business references and source file names.
 Prior-only names are considered when `--previous` is used. JSON field names
 remain structural and unchanged. DOCNUMs and message types are generally retained
-as WE02 evidence keys (known identity strings are redacted); counts, timestamps,
+as WE02 evidence keys (observed known identity spellings and their NFKC/uppercase
+forms are redacted; this does not detect transliterations, arbitrary aliases or
+other sensitive content); counts, timestamps,
 relationships, classifications and input hashes remain. Unkeyed deterministic
 hashes are linkable and vulnerable to guesses of low-entropy source values.
 Never publish such reports, even pseudonymised, without owner approval and
