@@ -45,6 +45,17 @@ export function directionOf(raw: string): Direction {
   return "unknown";
 }
 
+/** Export IDs are data identifiers, not markup, whitespace or shell input.
+ * SAP DOCNUM is normally NUMC16; safe synthetic IDs remain supported for fixtures.
+ * Status tokens may be unknown, not silently normalized into known statuses. */
+export function validateEvidenceTokens(idocs:Idoc[],statuses:StatusRecord[]):void {
+  const docnum=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id);
+  const status=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(id);
+  const mestyp=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9_/][A-Za-z0-9_./-]{0,63}$/.test(id);
+  if(idocs.some(d=>!docnum(d.docnum)||!status(d.status)||!mestyp(d.mestyp))||statuses.some(s=>!docnum(s.docnum)||!status(s.status)))
+    throw new Error("Invalid evidence identifier: DOCNUM, status or message-type token");
+}
+
 export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
   return rows.map((r) => {
     const direction = directionOf(pick(r, required.EDIDC.direct));
@@ -159,5 +170,6 @@ export function loadDataset(dir: string): Dataset {
   if (dup) warnings.push(`${dup} duplicate DOCNUM row(s) in EDIDC export.`);
   const missingStatusEvidence = edidsText == null || (idocs.length > 0 && statuses.length === 0);
   if (edidsText != null && missingStatusEvidence) warnings.push("EDIDS contains no status evidence for the nonempty control export — advisory batches withheld.");
+  validateEvidenceTokens(idocs,statuses);
   return { idocs, statuses, partners, config, files, warnings, degraded: missingStatusEvidence || dup > 0 };
 }

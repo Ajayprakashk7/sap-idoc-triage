@@ -17,7 +17,8 @@ cluster, aging/SLA evidence, duplicate-posting warnings and an ordered BD87 batc
 - **Zero runtime dependencies.** TypeScript, Node ≥ 20, MIT.
 - **Deterministic** with `--as-of`: same inputs, same report, byte for byte.
 - **Anonymiser** (`--anonymise`): partners/users become stable hashed pseudonyms
-  (`PARTNER-<sha256[:8]>`) so reports can be shared outside the team.
+  (`PARTNER-<sha256[:8]>`); derived text and diff keys are withheld or tokenized.
+  This is pseudonymisation, not automatic approval to share.
 
 ## Quick start (<60 seconds, clone-and-run)
 
@@ -195,9 +196,25 @@ console.log(analysis.verdict, analysis.clusters[0]);
 ## Privacy
 
 Fixtures in this repo are fictional. Your exports may contain partner numbers and
-user names: keep them local, and use `--anonymise` before sharing a report.
-DOCNUMs and message types are kept under anonymisation because they are the
-evidence keys a reviewer re-checks in WE02.
+user names: keep them local. `--anonymise` generates a pseudonymised report for
+review, never a guarantee that it is suitable for external disclosure. It uses
+case-insensitive stable partner/user pseudonyms, withholds original example
+status text, replaces normalized signatures and cluster/snapshot keys with
+stable opaque tokens, and tokenizes business references and source file names.
+Prior-only names are considered when `--previous` is used. JSON field names
+remain structural and unchanged. DOCNUMs and message types are generally retained
+as WE02 evidence keys (known identity strings are redacted); counts, timestamps,
+relationships, classifications and input hashes remain. Unkeyed deterministic
+hashes are linkable and vulnerable to guesses of low-entropy source values.
+Never publish such reports, even pseudonymised, without owner approval and
+manual review of remaining business-sensitive identifiers. This is not
+regulatory anonymisation or a mechanism to share employer records.
+
+DOCNUM and status/message-type fields require safe bounded identifier tokens
+(SAP DOCNUM is normally NUMC16; safe synthetic alphanumeric IDs are supported).
+Markup-shaped identifiers are rejected. Other source text is escaped at each
+Markdown/HTML interpolation; reports do not execute source content or fetch
+remote assets. A static HTML Content Security Policy adds defense in depth.
 
 ## Contributing
 

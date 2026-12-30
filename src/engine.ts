@@ -1,3 +1,4 @@
+import {validateEvidenceTokens} from "./loader.js";
 import { HOUR, iso, round1 } from "./csv.js";
 import { signatureFor } from "./signature.js";
 import { DEFAULT_CRITICAL, ERROR_CATEGORIES, OPEN_CATEGORIES, statusInfo, type StatusInfo } from "./status.js";
@@ -28,6 +29,7 @@ interface Enriched {
 }
 
 export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analysis {
+  validateEvidenceTokens(ds.idocs,ds.statuses);
   const cfg = ds.config;
   const uniqueDocnums = new Set(ds.idocs.map(d => d.docnum));
   const duplicateControlRows = uniqueDocnums.size !== ds.idocs.length;

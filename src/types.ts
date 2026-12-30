@@ -54,6 +54,7 @@ export interface Diff {
 }
 export interface Analysis {
   tool: string; version: string; asOf: string; verdict: Verdict; degraded: boolean;
+  privacyMode?: "pseudonymised";
   summary: {
     total: number; inbound: number; outbound: number; open: number; errors: number;
     posted: number; finalOrEdited: number; unknownStatus: number;

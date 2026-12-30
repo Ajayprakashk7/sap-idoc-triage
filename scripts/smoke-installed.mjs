@@ -1,6 +1,6 @@
 // Private, offline smoke of the exact built package (not source imports).
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -60,5 +60,24 @@ try{
   assert.equal(collision.status,64);assert.equal(readFileSync(config,'utf8'),'{"fictional":true}');
   console.log(name,wanted,'batch IDs',ids.length,'source unchanged');
  }
+ const privateInput=join(root,'privacy'),privatePrior=join(root,'privacy-prior'),privateOut=join(root,'privacy-out');
+ mkdirSync(privateInput);mkdirSync(privatePrior);
+ writeFileSync(join(privateInput,'edidc-PRIVATEPARTNER.csv'),controlHead+control.replace(',TEST,',',PRIVATEPARTNER,'));
+ writeFileSync(join(privateInput,'edids.csv'),historyHead+status.replace('fixture','PRIVATEPARTNER privateuser FREEFORMSECRET').replace('FIXTURE','PRIVATEUSER'));
+ writeFileSync(join(privatePrior,'edidc.csv'),controlHead+control.replace(/^1,/,'2,').replace(',TEST,',',OLD-PARTNER,'));
+ writeFileSync(join(privatePrior,'edids.csv'),historyHead+status.replace(/^1,/,'2,').replace('fixture','OLD-PARTNER OldUser PREVIOUSFREEFORM').replace('FIXTURE','OLDUSER'));
+ const privateResult=spawnSync(process.execPath,[cli,'analyze',privateInput,'--previous',privatePrior,'--anonymise','--out',privateOut,'--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8',timeout:15000});
+ assert.equal(privateResult.status,0,privateResult.stderr);
+ for(const suffix of ['json','html','md']){
+   const body=readFileSync(join(privateOut,'idoc-triage-report.'+suffix),'utf8').toLowerCase();
+   for(const secret of ['privatepartner','privateuser','freeformsecret','old-partner','old partner','olduser','previousfreeform'])assert.ok(!body.includes(secret),suffix+' '+secret);
+ }
+ const hostile=join(root,'hostile'),hostileOut=join(root,'hostile-out');mkdirSync(hostile);
+ const marker='<em id=synthetic-marker>not markup</em>';
+ writeFileSync(join(hostile,'edidc.csv'),controlHead+control.replace(/^1,/,marker+','));
+ writeFileSync(join(hostile,'edids.csv'),historyHead+status.replace(/^1,/,marker+','));
+ const blocked=spawnSync(process.execPath,[cli,'analyze',hostile,'--out',hostileOut,'--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8',timeout:15000});
+ assert.equal(blocked.status,64);assert.ok(!existsSync(join(hostileOut,'idoc-triage-report.html')));
+ console.log('privacy current/prior JSON/HTML/MD canaries absent; markup DOCNUM rejected');
  console.log('Exact installed package SHA-256:',sha(readFileSync(tar)));
 }finally{rmSync(root,{recursive:true,force:true});}

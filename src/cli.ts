@@ -97,7 +97,7 @@ function main(argv: string[]): number {
   const previousPath = flag(rest, "--previous");
   const previous = previousPath ? loadDataset(previousPath) : undefined;
   let analysis = analyze(ds, asOfMs, previous);
-  if (rest.includes("--anonymise")) analysis = anonymiseAnalysis(analysis, ds);
+  if (rest.includes("--anonymise")) analysis = anonymiseAnalysis(analysis, ds, previous);
   const out = flag(rest, "--out") ?? ".";
   const name = flag(rest, "--name") ?? "idoc-triage-report";
   if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))throw new Error("Invalid report base name; choose a plain filename");
