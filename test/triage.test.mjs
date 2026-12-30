@@ -212,3 +212,17 @@ test("CLI init + schemas + statuses", () => {
   assert.match(execFileSync("node", ["dist/cli.js", "schemas"], { encoding: "utf8" }), /EDIDC/);
   assert.match(execFileSync("node", ["dist/cli.js", "statuses"], { encoding: "utf8" }), /51/);
 });
+
+test('business hours partition exactly at midnight into weekends and holidays',()=>{
+ assert.equal(businessAgeHours(Date.UTC(2026,11,25,23,30),Date.UTC(2026,11,26,0,30)),0.5);
+ assert.equal(businessAgeHours(Date.UTC(2026,11,27,23,30),Date.UTC(2026,11,28,0,30)),0.5);
+ assert.equal(businessAgeHours(Date.UTC(2026,11,28,23,30),Date.UTC(2026,11,29,0,30),[0,6],['2026-12-29']),0.5);
+});
+test('specific partner direction overrides fallback; contradictory exact modes remain unknown',()=>{
+ const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261228')],[st('1','64','queued')],{},['CUST-1,ORDERS,unknown,X,collect','CUST-1,ORDERS,inbound,X,immediate']);
+ assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'immediate');ds.partners.push({...ds.partners[1],mode:'collect'});assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'unknown');
+});
+test('large single cluster and reference keep exact advisory batches without duplicate or skipped IDs',()=>{
+ const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued')]);
+ ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1)}));ds.statuses=[];const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
+});

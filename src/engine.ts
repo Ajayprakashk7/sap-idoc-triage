@@ -1,20 +1,22 @@
 import { HOUR, iso, round1 } from "./csv.js";
 import { signatureFor } from "./signature.js";
 import { DEFAULT_CRITICAL, ERROR_CATEGORIES, OPEN_CATEGORIES, statusInfo, type StatusInfo } from "./status.js";
-import type { Analysis, Cluster, Dataset, Diff, DuplicateRisk, Idoc, RateRow, StatusRecord } from "./types.js";
+import type { Analysis, Cluster, Dataset, Diff, DuplicateRisk, Idoc, RateRow, StatusRecord, PartnerProfile } from "./types.js";
 
 export const TOOL_VERSION = "1.0.0";
 
 /** Business-hours age: counts only hours on non-weekend, non-holiday days (UTC). */
 export function businessAgeHours(startMs: number, endMs: number, weekendDays = [0, 6], holidays: string[] = []): number {
-  if (Number.isNaN(startMs) || endMs <= startMs) return 0;
+  if (!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<=startMs||Number.isNaN(new Date(startMs).getTime())||Number.isNaN(new Date(endMs).getTime())) return 0;
   const holidaySet = new Set(holidays);
   let hours = 0;
-  for (let t = startMs; t < endMs; t += HOUR) {
-    const d = new Date(t);
-    if (weekendDays.includes(d.getUTCDay())) continue;
-    if (holidaySet.has(d.toISOString().slice(0, 10))) continue;
-    hours += Math.min(1, (endMs - t) / HOUR);
+  // Slice at UTC day boundaries; an hour starting before midnight is not wholly
+  // a business hour if the next day is a weekend/holiday. Day slices also avoid
+  // hourly loops for years of stale IDocs.
+  for(let t=startMs;t<endMs;){
+    const d=new Date(t),next=Math.min(endMs,Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()+1));
+    if(!weekendDays.includes(d.getUTCDay())&&!holidaySet.has(d.toISOString().slice(0,10)))hours+=(next-t)/HOUR;
+    t=next;
   }
   return round1(hours);
 }
@@ -46,8 +48,13 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const prev = latest.get(k);
     if (!prev || (s.ms || 0) >= (prev.ms || 0)) latest.set(k, s);
   }
-  const profileFor = (d: Idoc) => ds.partners.find((p) =>
-    p.partner === d.partner && p.mestyp === d.mestyp && (p.direction === d.direction || p.direction === "unknown"));
+  const profiles=new Map<string,PartnerProfile|null>();
+  const profileKey=(partner:string,mestyp:string,direction:string)=>JSON.stringify([partner,mestyp,direction]);
+  for(const p of ds.partners){const key=profileKey(p.partner,p.mestyp,p.direction);if(!profiles.has(key))profiles.set(key,p);else if(profiles.get(key)?.mode!==p.mode)profiles.set(key,null);}
+  const profileFor=(d:Idoc)=>{const key=profileKey(d.partner,d.mestyp,d.direction);return profiles.has(key)?profiles.get(key):profiles.get(profileKey(d.partner,d.mestyp,"unknown"));};
+  const groupBy=<T>(map:Map<string,T[]>,key:string,value:T)=>{const group=map.get(key);if(group)group.push(value);else map.set(key,[value]);};
+  const max=(values:number[])=>values.reduce((a,b)=>Math.max(a,b),-Infinity);
+  const min=(values:number[])=>values.reduce((a,b)=>Math.min(a,b),Infinity);
 
   const enriched: Enriched[] = ds.idocs.map((doc) => {
     const info = statusInfo(doc.direction, doc.status);
@@ -73,7 +80,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   for (const e of enriched) {
     if (!e.doc.reference) continue;
     const k = `${e.doc.mestyp}|${e.doc.partner}|${e.doc.referenceField}|${e.doc.reference}`;
-    byRef.set(k, [...(byRef.get(k) ?? []), e]);
+    groupBy(byRef,k,e);
   }
   for (const group of byRef.values()) {
     const posted = group.filter((e) => e.category === "posted");
@@ -94,7 +101,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const clusterMap = new Map<string, Enriched[]>();
   for (const e of enriched) {
     const k = `${e.doc.direction}|${e.doc.mestyp}|${e.doc.status}|${e.signature}`;
-    clusterMap.set(k, [...(clusterMap.get(k) ?? []), e]);
+    groupBy(clusterMap,k,e);
   }
   const clusters: Cluster[] = [...clusterMap.entries()].map(([key, group]) => {
     const first = group[0];
@@ -110,7 +117,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
       retryReason += ` ${dupDocs.length} doc(s) in this cluster carry duplicate-posting risk and are excluded from the batch plan.`;
     }
     const breachCount = group.filter((e) => e.breach).length;
-    const oldestAge = ages.length ? Math.max(...ages) : null;
+    const oldestAge = ages.length ? max(ages) : null;
     const isCritical = critical.has(first.doc.mestyp);
     const open = OPEN_CATEGORIES.includes(first.category);
     const score = (open ? 1000 : 0) + group.length * 10 + breachCount * 25 + (isCritical && open ? 50 : 0)
@@ -122,8 +129,8 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
       exampleText: group.find((e) => e.exampleText)?.exampleText ?? "",
       count: group.length, docnums: group.map((e) => e.doc.docnum).sort(),
       partners: [...new Set(group.map((e) => e.doc.partner).filter(Boolean))].sort(),
-      oldestAt: created.length ? iso(Math.min(...created)) : "",
-      newestAt: created.length ? iso(Math.max(...created)) : "",
+      oldestAt: created.length ? iso(min(created)) : "",
+      newestAt: created.length ? iso(max(created)) : "",
       oldestAgeHours: oldestAge, slaHours: first.slaHours, breachCount,
       critical: isCritical, stuckCount: group.filter((e) => e.stuck).length,
       retrySafety, retryReason,
@@ -203,7 +210,8 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
           : "BD87/RSEOUT00: dispatch after confirming port/RFC health",
       });
     }
-    const excluded = c.docnums.filter((d) => !eligible.includes(d));
+    const eligibleSet=new Set(eligible);
+    const excluded = c.docnums.filter((d) => !eligibleSet.has(d));
     if (excluded.length) {
       exclusions.push({
         clusterId: c.id, mestyp: c.mestyp, status: c.status, retrySafety: c.retrySafety,
@@ -227,7 +235,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     unknownStatus, clusters: clusters.length,
     slaBreaches: slaBreaches.length, stuckCollect: stuckCollect.length,
     duplicateRisks: duplicateRisks.length,
-    oldestOpenAgeHours: oldestOpen.length ? Math.max(...oldestOpen) : null,
+    oldestOpenAgeHours: oldestOpen.length ? max(oldestOpen) : null,
     errorRatePct: enriched.length ? round1((errorDocs.length / enriched.length) * 100) : 0,
   };
 

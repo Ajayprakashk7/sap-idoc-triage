@@ -204,3 +204,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [ISSUES.md](ISSUES.md), or pick a
 [good first issue](https://github.com/Ajayprakashk7/sap-idoc-triage/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). `npm test` runs the full suite (build + `node --test`).
 
 MIT © Ajay Prakash
+
+### Synthetic scale check
+
+After `npm run build`, run `node scripts/benchmark.mjs 12000` for an offline, fictional single-cluster workload with 1,000 partner-profile rows. Group accumulation, profile lookup and batch exclusion use indexed/linear operations rather than quadratic copying or scans. On the development Mac, three 12,000-IDoc engine runs were 358–377 ms before and 27–39 ms after; one 150,000-IDoc run was 452 ms, all IDs retained in advisory batches. These are local engine-only measurements on synthetic data, not production SAP end-to-end timings. Business-hour aging partitions at day boundaries, and conflicting exact partner-profile modes are left unknown rather than guessed.
