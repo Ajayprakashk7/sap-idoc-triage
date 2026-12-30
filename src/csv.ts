@@ -1,5 +1,5 @@
 /** Tolerant CSV parsing: BOM, CRLF, quoted fields, delimiter sniffing (; , \t |) for ALV exports. */
-export function parseCsv(text: string): Record<string, string>[] {
+export function parseCsv(text: string, mapHeaders?: (headers: string[]) => string[]): Record<string, string>[] {
   const clean = text.replace(/^\uFEFF/, "");
   const firstLine = clean.split(/\r?\n/, 1)[0] ?? "";
   const delim = [";", ",", "\t", "|"]
@@ -23,8 +23,8 @@ export function parseCsv(text: string): Record<string, string>[] {
   }
   row.push(field);
   if (row.some((v) => v.trim() !== "")) rows.push(row);
-  if (rows.length < 2) return [];
-  const headers = rows[0].map((h) => h.trim());
+  const raw = (rows[0] ?? []).map((h) => h.trim());
+  const headers = mapHeaders ? mapHeaders(raw) : raw;
   return rows.slice(1).map((r) => {
     const o: Record<string, string> = {};
     headers.forEach((h, i) => { o[h] = (r[i] ?? "").trim(); });
@@ -32,20 +32,20 @@ export function parseCsv(text: string): Record<string, string>[] {
   });
 }
 
+export function normalizeHeader(s: string): string { return s.toLowerCase().replace(/[^a-z0-9]/g, ""); }
+
 export function pick(row: Record<string, unknown>, aliases: string[]): string {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const map = new Map(Object.keys(row).map((k) => [norm(k), k]));
+  const map = new Map(Object.keys(row).map((k) => [normalizeHeader(k), k]));
   for (const a of aliases) {
-    const k = map.get(norm(a));
+    const k = map.get(normalizeHeader(a));
     if (k !== undefined && row[k] != null && String(row[k]).trim() !== "") return String(row[k]).trim();
   }
   return "";
 }
 export function pickField(row: Record<string, unknown>, aliases: string[]): { value: string; field: string } {
-  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const map = new Map(Object.keys(row).map((k) => [norm(k), k]));
+  const map = new Map(Object.keys(row).map((k) => [normalizeHeader(k), k]));
   for (const a of aliases) {
-    const k = map.get(norm(a));
+    const k = map.get(normalizeHeader(a));
     if (k !== undefined && row[k] != null && String(row[k]).trim() !== "") return { value: String(row[k]).trim(), field: a };
   }
   return { value: "", field: "" };

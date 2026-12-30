@@ -2,6 +2,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { anonymiseAnalysis } from "./anonymise.js";
+import { ColumnMappingError } from "./column-mapping.js";
 import { parseSapDateTime } from "./csv.js";
 import { analyze, TOOL_VERSION } from "./engine.js";
 import { loadDataset, SCHEMAS } from "./loader.js";
@@ -103,4 +104,10 @@ function main(argv: string[]): number {
   return exitCodeFor(analysis.verdict, failOn);
 }
 
-process.exit(main(process.argv.slice(2)));
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  if (!(error instanceof ColumnMappingError)) throw error;
+  console.error(error.message);
+  process.exitCode = 64;
+}

@@ -59,8 +59,8 @@ if you want a slice), select fields, export to CSV (ALV semicolon/tab exports wo
 `DIRECT`: `1` = outbound, `2` = inbound. Optionally add an `EXTERNAL_REFERENCE`
 column (e.g. the partner's PO/delivery/invoice number from your mapping or a
 WE02/WE05 list enhancement; `REFEXT`/`REFERENCE`/`REFINT`/`REFGRP`/`REFMES` are
-also accepted) — it powers duplicate-posting detection. Alternatively export the
-WE02/WE05 list and rename columns to the names above.
+also accepted) — it powers duplicate-posting detection. To use different headers,
+add a [column-mapping.csv](docs/exports.md#renamed-columns) to the export folder.
 
 ### 2. `edids.csv` (strongly recommended) — status history
 

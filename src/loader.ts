@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseCsv, parseSapDateTime, iso, pick, pickField } from "./csv.js";
+import { columnMapping, required } from "./column-mapping.js";
 import { padStatus } from "./status.js";
 import type { Config, Dataset, Direction, Idoc, InputFile, PartnerProfile, StatusRecord } from "./types.js";
 
@@ -15,6 +16,7 @@ export const SCHEMAS = `Export folder layout (CSV; comma/semicolon/tab ALV expor
     DOCNUM, STATUS, STATXT (or STACOD, or message class/number: ARBGB/MSGNO + MSGV1..4),
     LOGDAT, LOGTIM, UNAME
     Without it the run is degraded/INCOMPLETE: clusters fall back to status code only.
+  column-mapping.csv   optional  table,source,target (e.g. EDIDC,Document number,DOCNUM)
   partner-profiles.csv optional  WE20 summary
     partner, messageType, direction, processCode, mode (immediate|collect)
     (SAP names PARTNER/MESTYP/DIRECT/EVCODE also accepted; OUTMOD 2/4 = collect)
@@ -43,7 +45,7 @@ export function directionOf(raw: string): Direction {
 
 export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
   return rows.map((r) => {
-    const direction = directionOf(pick(r, ["DIRECT", "direction"]));
+    const direction = directionOf(pick(r, required.EDIDC.direct));
     const sndprn = pick(r, ["SNDPRN", "senderPartner", "sender"]);
     const rcvprn = pick(r, ["RCVPRN", "receiverPartner", "receiver"]);
     const createdMs = parseSapDateTime(
@@ -51,10 +53,10 @@ export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
       pick(r, ["CRETIM", "createdTime"]));
     const ref = pickField(r, ["EXTERNAL_REFERENCE", "REFEXT", "REFERENCE", "REFINT", "REFGRP", "REFMES"]);
     return {
-      docnum: pick(r, ["DOCNUM", "idocNumber", "idoc"]),
-      direct: pick(r, ["DIRECT", "direction"]), direction,
-      status: padStatus(pick(r, ["STATUS", "currentStatus"])),
-      mestyp: pick(r, ["MESTYP", "messageType"]).toUpperCase(),
+      docnum: pick(r, required.EDIDC.docnum),
+      direct: pick(r, required.EDIDC.direct), direction,
+      status: padStatus(pick(r, required.EDIDC.status)),
+      mestyp: pick(r, required.EDIDC.mestyp).toUpperCase(),
       idoctp: pick(r, ["IDOCTP", "basicType", "idocType"]).toUpperCase(),
       sndprn, rcvprn,
       partner: direction === "inbound" ? sndprn : direction === "outbound" ? rcvprn : (sndprn || rcvprn),
@@ -71,8 +73,8 @@ export function parseStatuses(rows: Record<string, string>[]): StatusRecord[] {
     let text = pick(r, ["STATXT", "statusText", "messageText", "text", "message"]);
     if (!text && vars.length) text = vars.join(" ");
     return {
-      docnum: pick(r, ["DOCNUM", "idocNumber", "idoc"]),
-      status: padStatus(pick(r, ["STATUS"])),
+      docnum: pick(r, required.EDIDS.docnum),
+      status: padStatus(pick(r, required.EDIDS.status)),
       text, stacod: pick(r, ["STACOD", "statusCode"]),
       messageClass: pick(r, ["ARBGB", "messageClass", "MSGID"]),
       messageNumber: pick(r, ["MSGNO", "messageNumber", "MSGNR"]),
@@ -90,7 +92,7 @@ export function parsePartners(rows: Record<string, string>[]): PartnerProfile[] 
     return {
       partner: pick(r, ["partner", "PARTNER", "PARNUM", "SNDPRN", "RCVPRN"]),
       mestyp: pick(r, ["MESTYP", "messageType"]).toUpperCase(),
-      direction: directionOf(pick(r, ["DIRECT", "direction"])),
+      direction: directionOf(pick(r, required.EDIDC.direct)),
       processCode: pick(r, ["processCode", "EVCODE", "MESCOD", "processcode"]),
       mode,
     };
@@ -113,12 +115,16 @@ export function loadDataset(dir: string): Dataset {
 
   let idocs: Idoc[] = [], statuses: StatusRecord[] = [], partners: PartnerProfile[] = [];
   let config: Config = {};
+  const mappingText = read(findFile(dir, [/^column-mapping\.csv$/i]));
+  const rows = mappingText == null ? null : parseCsv(mappingText);
+  const mapHeaders = rows && columnMapping(rows);
+  if (rows) files[files.length - 1].rows = rows.length;
   const edidcText = read(edidcName);
   if (edidcText == null) warnings.push("No EDIDC export found (edidc.csv) — nothing to analyse.");
-  else { idocs = parseIdocs(parseCsv(edidcText)); files[files.length - 1].rows = idocs.length; }
+  else { idocs = parseIdocs(parseCsv(edidcText, mapHeaders?.("EDIDC"))); files[files.length - 1].rows = idocs.length; }
   const edidsText = read(edidsName);
   if (edidsText == null) warnings.push("No EDIDS export found (edids.csv) — degraded mode: clusters use status code only, verdict INCOMPLETE.");
-  else { statuses = parseStatuses(parseCsv(edidsText)); files[files.length - 1].rows = statuses.length; }
+  else { statuses = parseStatuses(parseCsv(edidsText, mapHeaders?.("EDIDS"))); files[files.length - 1].rows = statuses.length; }
   const partnerText = read(partnerName);
   if (partnerText != null) { partners = parsePartners(parseCsv(partnerText)); files[files.length - 1].rows = partners.length; }
   const configText = read(configName);
