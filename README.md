@@ -2,6 +2,9 @@
 
 ![sap-idoc-triage](assets/readme-banner.png)
 
+[![CI](https://github.com/Ajayprakashk7/sap-idoc-triage/actions/workflows/ci.yml/badge.svg)](https://github.com/Ajayprakashk7/sap-idoc-triage/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **Offline SAP IDoc error triage from EDIDC/EDIDS exports.** AMS and interface teams
 drown in WE02/WE05/BD87 lists: hundreds of rows, no grouping by cause, no answer to
 "what is safe to reprocess, what will duplicate, and who fixes what". This tool takes
@@ -16,7 +19,7 @@ cluster, aging/SLA evidence, duplicate-posting warnings and an ordered BD87 batc
 - **Anonymiser** (`--anonymise`): partners/users become stable hashed pseudonyms
   (`PARTNER-<sha256[:8]>`) so reports can be shared outside the team.
 
-## Quick start (clone-and-run)
+## Quick start (<60 seconds, clone-and-run)
 
 Not published to npm yet — run from a clone:
 
@@ -59,8 +62,8 @@ if you want a slice), select fields, export to CSV (ALV semicolon/tab exports wo
 `DIRECT`: `1` = outbound, `2` = inbound. Optionally add an `EXTERNAL_REFERENCE`
 column (e.g. the partner's PO/delivery/invoice number from your mapping or a
 WE02/WE05 list enhancement; `REFEXT`/`REFERENCE`/`REFINT`/`REFGRP`/`REFMES` are
-also accepted) — it powers duplicate-posting detection. To use different headers,
-add a [column-mapping.csv](docs/exports.md#renamed-columns) to the export folder.
+also accepted) — it powers duplicate-posting detection. Alternatively export the
+WE02/WE05 list and rename columns to the names above.
 
 ### 2. `edids.csv` (strongly recommended) — status history
 
@@ -197,7 +200,7 @@ evidence keys a reviewer re-checks in WE02.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [ISSUES.md](ISSUES.md) for good-first
-issues. `npm test` runs the full suite (build + `node --test`).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [ISSUES.md](ISSUES.md), or pick a
+[good first issue](https://github.com/Ajayprakashk7/sap-idoc-triage/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). `npm test` runs the full suite (build + `node --test`).
 
 MIT © Ajay Prakash
