@@ -42,3 +42,26 @@ test('clean control keeps exact ordered batch IDs',()=>{
  const a=run([row('1'),row('2')],[st('1'),st('2')]);
  assert.equal(a.verdict,'HEALTHY');assert.deepEqual(batchIds(a),['1','2']);
 });
+test('partial and contradictory per-document history never emits SAFE batch even if one row matches',()=>{
+ const a=run([row('1'),row('2')],[st('1')]);
+ assert.equal(a.verdict,'INCOMPLETE');assert.deepEqual(batchIds(a),[]);
+ for(const historyRows of [
+  [st('1'),st('1','53').replace('080000','083000')],
+  [st('1'),st('1','53')],
+  [st('1','53').replace('080000','070000'),st('1')],
+  [st('1').replace('080000','invalid')],
+  [st('1').replace('20261230','20260231')],
+  [st('1').replace('080000','100000')],
+  [st('1').replace('080000','070000')],
+ ]){
+  const r=run([row('1')],historyRows);
+  assert.equal(r.verdict,'INCOMPLETE',JSON.stringify(historyRows));assert.deepEqual(batchIds(r),[]);
+ }
+});
+test('malformed controls and status rows are rejected, not silently lost',()=>{
+ assert.throws(()=>run([row('1'),',2,53,FICTION'],[st('1')]),/Malformed CSV/);
+ assert.throws(()=>run([row('1')],[st('1'),st('','53')]),/EDIDS.*essential/);
+ assert.throws(()=>run([row('1'),row('')],[st('1')]),/EDIDC.*essential/);
+ assert.throws(()=>run([row('1')],[st('1')+',extra']),/Malformed CSV/);
+ assert.throws(()=>run([row('1')],[st('1')+'\n"unterminated']),/Malformed CSV/);
+});

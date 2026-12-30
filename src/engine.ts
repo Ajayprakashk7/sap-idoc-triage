@@ -31,7 +31,29 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const cfg = ds.config;
   const uniqueDocnums = new Set(ds.idocs.map(d => d.docnum));
   const duplicateControlRows = uniqueDocnums.size !== ds.idocs.length;
-  const incompleteEvidence = ds.degraded || duplicateControlRows;
+  if(!Number.isFinite(asOfMs))throw new Error("Invalid as-of timestamp");
+  if(!cfg||typeof cfg!=="object"||Array.isArray(cfg)||cfg.batchSize!==undefined&&(!Number.isSafeInteger(cfg.batchSize)||cfg.batchSize<1))throw new Error("Invalid batch configuration");
+  const historyById=new Map<string,{ms:number;status:string;conflict:boolean;invalid:boolean;history:Set<string>}>();
+  for(const event of ds.statuses){
+    if(!uniqueDocnums.has(event.docnum))continue; // wider history exports may include unrelated IDs
+    let row=historyById.get(event.docnum);
+    if(!row){row={ms:-Infinity,status:"",conflict:false,invalid:false,history:new Set()};historyById.set(event.docnum,row);}
+    row.history.add(event.status);
+    if(!Number.isFinite(event.ms)||event.ms>asOfMs||!event.status){row.invalid=true;continue;}
+    if(event.ms>row.ms){row.ms=event.ms;row.status=event.status;row.conflict=false;}
+    else if(event.ms===row.ms&&event.status!==row.status)row.conflict=true;
+  }
+  let unresolvedHistory=0;
+  for(const d of ds.idocs){
+    const h=historyById.get(d.docnum),info=statusInfo(d.direction,d.status);
+    const unsafePrior=info?.retrySafety==="SAFE-REPROCESS"&&h&&[...h.history].some(code=>{
+      const prior=statusInfo(d.direction,code);
+      return prior?.category==="posted"||prior?.category==="final"||prior?.category==="edited"||code==="52";
+    });
+    if(!h||h.invalid||h.conflict||h.status!==d.status||unsafePrior||
+      (info?.retrySafety==="SAFE-REPROCESS"&&(!Number.isFinite(d.createdMs)||h.ms<d.createdMs)))unresolvedHistory++;
+  }
+  const incompleteEvidence = ds.degraded || duplicateControlRows || unresolvedHistory>0;
   const critical = new Set((cfg.criticalMessageTypes ?? DEFAULT_CRITICAL).map((s) => s.toUpperCase()));
   const stuckThreshold = cfg.stuckCollectHours ?? 4;
   const batchSize = Math.max(1, cfg.batchSize ?? 100);
@@ -258,6 +280,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   else verdict = "HEALTHY";
 
   const warnings = [...ds.warnings];
+  if(unresolvedHistory)warnings.push(`${unresolvedHistory} IDoc(s) lack current, consistent, time-resolved status evidence or have prior posting/final/edited evidence — advisory batches withheld.`);
   if (duplicateControlRows && !warnings.some(w => w.includes("duplicate DOCNUM"))) warnings.push("Duplicate DOCNUM control rows — advisory batches withheld.");
   if (unknownStatus) warnings.push(`${unknownStatus} IDoc(s) carry a status code not in the semantics table — flagged UNKNOWN, never guessed.`);
   if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference already posted in another IDoc.`);

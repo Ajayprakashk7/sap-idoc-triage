@@ -73,7 +73,7 @@ test("retry-safety rules per status", () => {
     ["53", 2, "DO-NOT-REPROCESS"], ["68", 2, "DO-NOT-REPROCESS"], ["30", 1, "SAFE-REPROCESS"],
     ["29", 1, "FIX-CONFIG-FIRST"], ["02", 1, "SAFE-REPROCESS"]];
   for (const [status, direct, expected] of cases) {
-    const ds = dataset([row("1", direct, status, "ORDERS", "P-1", "20261230")], [st("1", status, "x")]);
+    const ds = dataset([row("1", direct, status, "ORDERS", "P-1", "20261230")], [st("1", status, "x", "20261230")]);
     assert.equal(analyze(ds, AS_OF).clusters[0].retrySafety, expected, status);
   }
 });
@@ -140,7 +140,7 @@ test("missing EDIDS = degraded INCOMPLETE, clusters still produced", () => {
 });
 test("clean backlog is HEALTHY; fresh ready/collect do not alarm", () => {
   const ds = dataset([row("1", 2, "53", "ORDERS", "C-1", "20261230"), row("2", 2, "64", "ORDERS", "C-1", "20261230")],
-    [st("1", "53", "posted"), st("2", "64", "ready")]);
+    [st("1", "53", "posted", "20261230"), st("2", "64", "ready", "20261230")]);
   assert.equal(analyze(ds, AS_OF).verdict, "HEALTHY");
 });
 test("error rates by partner and message type", () => {
@@ -198,9 +198,9 @@ test("CLI exit codes: critical=2, healthy=0, never=0, usage=64", () => {
   const out = mkdtempSync(join(tmpdir(), "idoc-out-"));
   const run = (args) => spawnSync("node", ["dist/cli.js", ...args], { encoding: "utf8" });
   assert.equal(run(["analyze", "examples/sample-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out]).status, 2);
-  assert.equal(run(["analyze", "examples/clean-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out]).status, 0);
-  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "never"]).status, 0);
-  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "critical"]).status, 2);
+  assert.equal(run(["analyze", "examples/clean-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out, "--name", "clean"]).status, 0);
+  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "never", "--name", "never"]).status, 0);
+  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "critical", "--name", "critical"]).status, 2);
   assert.equal(run(["bogus"]).status, 64);
   const json = JSON.parse(readFileSync(join(out, "idoc-triage-report.json"), "utf8"));
   assert.equal(json.tool, "sap-idoc-triage");
@@ -224,5 +224,5 @@ test('specific partner direction overrides fallback; contradictory exact modes r
 });
 test('large single cluster and reference keep exact advisory batches without duplicate or skipped IDs',()=>{
  const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued')]);
- ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1)}));ds.statuses=[];const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
+ ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1)}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
 });

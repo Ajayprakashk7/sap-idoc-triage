@@ -6,25 +6,32 @@ export function parseCsv(text: string, mapHeaders?: (headers: string[]) => strin
     .map((d) => [d, firstLine.split(d).length] as const)
     .sort((a, b) => b[1] - a[1])[0][0];
   const rows: string[][] = [];
-  let row: string[] = [], field = "", quoted = false;
+  let row: string[] = [], field = "", quoted = false, closed = false;
   for (let i = 0; i < clean.length; i++) {
     const c = clean[i];
     if (quoted) {
-      if (c === '"') { if (clean[i + 1] === '"') { field += '"'; i++; } else quoted = false; }
+      if (c === '"') { if (clean[i + 1] === '"') { field += '"'; i++; } else {quoted = false; closed=true;} }
       else field += c;
-    } else if (c === '"') quoted = true;
-    else if (c === delim) { row.push(field); field = ""; }
+    } else if(c==='"'){
+      if(field.length||closed)throw new Error("Malformed CSV quote");
+      quoted=true;
+    }
+    else if (c === delim) { row.push(field); field = "";closed=false; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && clean[i + 1] === "\n") i++;
-      row.push(field); field = "";
+      row.push(field); field = "";closed=false;
       if (row.some((v) => v.trim() !== "")) rows.push(row);
       row = [];
-    } else field += c;
+    } else {if(closed)throw new Error("Malformed CSV after quoted field");field += c;}
   }
   row.push(field);
   if (row.some((v) => v.trim() !== "")) rows.push(row);
   const raw = (rows[0] ?? []).map((h) => h.trim());
+  if(quoted)throw new Error("Malformed CSV: unterminated quoted field");
   const headers = mapHeaders ? mapHeaders(raw) : raw;
+  if(!headers.length||headers.some(h=>!normalizeHeader(h))||new Set(headers.map(normalizeHeader)).size!==headers.length)
+    throw new Error("Malformed CSV: empty or duplicate header");
+  if(rows.slice(1).some(r=>r.length!==headers.length))throw new Error("Malformed CSV: row width differs from header");
   return rows.slice(1).map((r) => {
     const o: Record<string, string> = {};
     headers.forEach((h, i) => { o[h] = (r[i] ?? "").trim(); });
@@ -55,18 +62,26 @@ export function pickField(row: Record<string, unknown>, aliases: string[]): { va
 export function parseSapDateTime(date: string, time = ""): number {
   const d = (date ?? "").trim(), t = (time ?? "").trim();
   if (!d) return NaN;
-  const hh = (s: string) => {
-    const m = s.match(/^(\d{1,2}):?(\d{2})?:?(\d{2})?/);
-    return m ? [+m[1], +(m[2] ?? 0), +(m[3] ?? 0)] : [0, 0, 0];
+  const hh=(value:string):number[]|null=>{
+    if(!value)return [0,0,0];
+    const m=/^(\d{2}):?(\d{2}):?(\d{2})$/.exec(value)||/^(\d{2}):(\d{2})$/.exec(value);
+    if(!m)return null;
+    return [+m[1],+m[2],+(m[3]??0)];
   };
-  let m = d.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-  if (m) return Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? hh(t)[0]), +(m[5] ?? hh(t)[1]), +(m[6] ?? hh(t)[2]));
-  m = d.match(/^(\d{4})(\d{2})(\d{2})$/);
-  if (m) { const [h, mi, s] = hh(t); return Date.UTC(+m[1], +m[2] - 1, +m[3], h, mi, s); }
-  m = d.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (m) { const [h, mi, s] = hh(t); return Date.UTC(+m[3], +m[2] - 1, +m[1], h, mi, s); }
-  const parsed = Date.parse(d);
-  return Number.isNaN(parsed) ? NaN : parsed;
+  const dt=/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(d);
+  const sap=/^(\d{4})(\d{2})(\d{2})$/.exec(d);
+  const european=/^(\d{2})\.(\d{2})\.(\d{4})$/.exec(d);
+  if(!dt&&!sap&&!european)return NaN;
+  const [y,mo,day]=dt?[+dt[1],+dt[2],+dt[3]]:sap?[+sap[1],+sap[2],+sap[3]]:[+european![3],+european![2],+european![1]];
+  if(y<100||mo<1||mo>12||day<1||day>31)return NaN;
+  const hm=dt?.[4]!==undefined?[+dt[4],+dt[5],+(dt[6]??0)]:hh(t);
+  if(!hm||hm[0]>23||hm[1]>59||hm[2]>59)return NaN;
+  const ms=Date.UTC(y,mo-1,day,hm[0],hm[1],hm[2],Number((dt?.[7]??"").padEnd(3,"0")));
+  const check=new Date(ms);if(check.getUTCDate()!==day||check.getUTCMonth()!==mo-1||check.getUTCFullYear()!==y)return NaN;
+  const zone=dt?.[8];if(!zone||zone==="Z")return ms;
+  const offset=zone.slice(1).replace(":","");const zh=+offset.slice(0,2),zm=+offset.slice(2);
+  if(zh>23||zm>59)return NaN;
+  return ms-(zone[0]==="+"?1:-1)*(zh*60+zm)*60000;
 }
 export function iso(ms: number): string { return Number.isNaN(ms) ? "" : new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"); }
 export const HOUR = 3_600_000;

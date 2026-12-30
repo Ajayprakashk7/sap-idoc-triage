@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { anonymiseAnalysis } from "./anonymise.js";
-import { ColumnMappingError } from "./column-mapping.js";
 import { parseSapDateTime } from "./csv.js";
 import { analyze, TOOL_VERSION } from "./engine.js";
 import { loadDataset, SCHEMAS } from "./loader.js";
@@ -19,7 +18,7 @@ Usage:
 
 analyze options:
   --out <dir>          report directory (default: current directory)
-  --name <base>        report base name (default: idoc-triage-report)
+  --name <base>        new report base name (default: idoc-triage-report; never overwrites)
   --as-of <datetime>   ageing reference, e.g. 2026-12-30T09:00:00Z (default: config asOf, else now)
   --previous <dir>     previous export folder for snapshot diff (new/resolved/persisting)
   --anonymise          hash partners/users stably in reports (PARTNER-<sha256[:8]>)
@@ -35,6 +34,15 @@ function flag(args: string[], name: string): string | undefined {
   return i >= 0 ? args[i + 1] : undefined;
 }
 
+/** Reject all collisions before writing. O_EXCL prevents overwriting even
+ * when a destination appears between preflight and publication. */
+function writeNewFiles(dir:string,files:Record<string,string>):void{
+  for(const name of Object.keys(files)){
+    try{lstatSync(join(dir,name));throw new Error("Output already exists; choose a new directory/name");}
+    catch(err){if((err as NodeJS.ErrnoException).code!=="ENOENT")throw err;}
+  }
+  for(const [name,content] of Object.entries(files))writeFileSync(join(dir,name),content,{flag:"wx",mode:0o600});
+}
 function init(dir: string): void {
   mkdirSync(dir, { recursive: true });
   const files: Record<string, string> = {
@@ -46,13 +54,14 @@ function init(dir: string): void {
       stuckCollectHours: 4, batchSize: 100,
     }, null, 2) + "\n",
   };
-  for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
+  writeNewFiles(dir,files);
   console.log(`Templates written to ${dir}. Fill from SE16/WE02 exports — see README. Fictionalise before sharing.`);
 }
 
 export function exitCodeFor(verdict: string, failOn: string): number {
   if (failOn === "never") return 0;
   if (verdict === "CRITICAL-BACKLOG") return 2;
+  if (verdict === "INCOMPLETE") return 1;
   if (failOn === "critical") return 0;
   return verdict === "HEALTHY" ? 0 : 1;
 }
@@ -91,12 +100,11 @@ function main(argv: string[]): number {
   if (rest.includes("--anonymise")) analysis = anonymiseAnalysis(analysis, ds);
   const out = flag(rest, "--out") ?? ".";
   const name = flag(rest, "--name") ?? "idoc-triage-report";
-  mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, `${name}.md`), renderMarkdown(analysis));
-  writeFileSync(join(out, `${name}.html`), renderHtml(analysis));
-  writeFileSync(join(out, `${name}.json`), JSON.stringify(analysis, null, 2) + "\n");
+  if(!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name))throw new Error("Invalid report base name; choose a plain filename");
+  mkdirSync(out,{recursive:true});
+  writeNewFiles(out,{[`${name}.md`]:renderMarkdown(analysis),[`${name}.html`]:renderHtml(analysis),[`${name}.json`]:JSON.stringify(analysis,null,2)+"\n"});
   const s = analysis.summary;
-  console.log(`Verdict: ${analysis.verdict}${analysis.degraded ? " (degraded: no EDIDS)" : ""} — ${s.total} IDocs, ${s.open} open, ${s.errors} errors, ${s.clusters} clusters, ${s.slaBreaches} SLA breaches, ${s.stuckCollect} stuck, ${s.duplicateRisks} duplicate risks.`);
+  console.log(`Verdict: ${analysis.verdict}${analysis.degraded ? " (incomplete evidence)" : ""} — ${s.total} IDocs, ${s.open} open, ${s.errors} errors, ${s.clusters} clusters, ${s.slaBreaches} SLA breaches, ${s.stuckCollect} stuck, ${s.duplicateRisks} duplicate risks.`);
   for (const c of analysis.clusters.slice(0, 5)) {
     console.log(`  ${c.id} ${c.direction} ${c.mestyp}/${c.status} x${c.count} ${c.retrySafety} — ${c.signature}`);
   }
@@ -107,7 +115,6 @@ function main(argv: string[]): number {
 try {
   process.exitCode = main(process.argv.slice(2));
 } catch (error) {
-  if (!(error instanceof ColumnMappingError)) throw error;
-  console.error(error.message);
+  console.error(error instanceof Error?error.message:"Analysis failed");
   process.exitCode = 64;
 }

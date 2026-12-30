@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { parseCsv, parseSapDateTime, iso, pick, pickField } from "./csv.js";
+import { parseCsv, parseSapDateTime, iso, pick, pickField, normalizeHeader } from "./csv.js";
 import { columnMapping, required } from "./column-mapping.js";
 import { padStatus } from "./status.js";
 import type { Config, Dataset, Direction, Idoc, InputFile, PartnerProfile, StatusRecord } from "./types.js";
@@ -32,7 +32,9 @@ or WE02/WE05 list -> export. Keep DOCNUM identical in both files. See README.`;
 function findFile(dir: string, patterns: RegExp[]): string | null {
   if (!existsSync(dir)) return null;
   const names = readdirSync(dir).sort();
-  for (const p of patterns) { const hit = names.find((n) => p.test(n)); if (hit) return hit; }
+  const hits=names.filter(n=>patterns.some(p=>p.test(n)));
+  if(hits.length>1)throw new Error("Competing exports for one evidence table; provide one source file");
+  if(hits.length===1)return hits[0];
   return null;
 }
 function sha256(text: string): string { return createHash("sha256").update(text).digest("hex"); }
@@ -78,7 +80,8 @@ export function parseStatuses(rows: Record<string, string>[]): StatusRecord[] {
       text, stacod: pick(r, ["STACOD", "statusCode"]),
       messageClass: pick(r, ["ARBGB", "messageClass", "MSGID"]),
       messageNumber: pick(r, ["MSGNO", "messageNumber", "MSGNR"]),
-      ms: parseSapDateTime(pick(r, ["LOGDAT", "date", "timestamp"]), pick(r, ["LOGTIM", "time"])),
+      ms: (()=>{const date=pick(r,["LOGDAT","date","timestamp"]),time=pick(r,["LOGTIM","time"]);
+        return time||/[T ]\d{2}:\d{2}/.test(date)?parseSapDateTime(date,time):NaN;})(),
       uname: pick(r, ["UNAME", "user", "changedBy"]),
     };
   }).filter((s) => s.docnum !== "");
@@ -119,18 +122,35 @@ export function loadDataset(dir: string): Dataset {
   const rows = mappingText == null ? null : parseCsv(mappingText);
   const mapHeaders = rows && columnMapping(rows);
   if (rows) files[files.length - 1].rows = rows.length;
+  const essential=(table:"EDIDC"|"EDIDS")=>(headers:string[])=>{
+    const mapped=mapHeaders?.(table)(headers)??headers;
+    const keys=mapped.map(normalizeHeader);
+    for(const aliases of Object.values(required[table])){
+      const matches=aliases.filter(a=>keys.includes(normalizeHeader(a)));
+      if(matches.length!==1)throw new Error(`${table}: missing or ambiguous essential column ${aliases[0]}`);
+    }
+    return mapped;
+  };
   const edidcText = read(edidcName);
   if (edidcText == null) warnings.push("No EDIDC export found (edidc.csv) — nothing to analyse.");
-  else { idocs = parseIdocs(parseCsv(edidcText, mapHeaders?.("EDIDC"))); files[files.length - 1].rows = idocs.length; }
+  else {
+    const raw=parseCsv(edidcText,essential("EDIDC"));
+    if(raw.some(r=>Object.values(required.EDIDC).some(a=>!pick(r,a))))throw new Error("EDIDC: row lacks essential identity/status/direction/message type");
+    idocs=parseIdocs(raw);files[files.length-1].rows=idocs.length;
+  }
   const edidsText = read(edidsName);
   if (edidsText == null) warnings.push("No EDIDS export found (edids.csv) — degraded mode: clusters use status code only, verdict INCOMPLETE.");
-  else { statuses = parseStatuses(parseCsv(edidsText, mapHeaders?.("EDIDS"))); files[files.length - 1].rows = statuses.length; }
+  else {
+    const raw=parseCsv(edidsText,essential("EDIDS"));
+    if(raw.some(r=>Object.values(required.EDIDS).some(a=>!pick(r,a))))throw new Error("EDIDS: row lacks essential identity/status");
+    statuses=parseStatuses(raw);files[files.length-1].rows=statuses.length;
+  }
   const partnerText = read(partnerName);
   if (partnerText != null) { partners = parsePartners(parseCsv(partnerText)); files[files.length - 1].rows = partners.length; }
   const configText = read(configName);
   if (configText != null) {
     try { config = JSON.parse(configText) as Config; files[files.length - 1].rows = 1; }
-    catch { warnings.push("config.json is not valid JSON — defaults used."); }
+    catch { throw new Error("Invalid config.json"); }
   }
   if (idocs.length && idocs.every((d) => Number.isNaN(d.createdMs))) warnings.push("No parseable CREDAT/CRETIM in EDIDC — aging/SLA unavailable.");
   if (idocs.some((d) => d.direction === "unknown")) warnings.push("Some IDocs have unknown DIRECT (expected 1=outbound, 2=inbound).");
