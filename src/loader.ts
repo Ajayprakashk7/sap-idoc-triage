@@ -53,7 +53,8 @@ export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
     const createdMs = parseEvidenceDateTime(
       pick(r, ["CREDAT", "createdDate", "createdAt", "created"]),
       pick(r, ["CRETIM", "createdTime"]));
-    const ref = pickField(r, ["EXTERNAL_REFERENCE", "REFEXT", "REFERENCE", "REFINT", "REFGRP", "REFMES"]);
+    const refs=["EXTERNAL_REFERENCE","REFEXT","REFERENCE","REFINT","REFGRP","REFMES"].map(field=>pickField(r,[field])).filter(ref=>ref.value);
+    const ref=refs[0]??{field:"",value:""};
     return {
       docnum: pick(r, required.EDIDC.docnum),
       direct: pick(r, required.EDIDC.direct), direction,
@@ -64,7 +65,7 @@ export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
       partner: direction === "inbound" ? sndprn : direction === "outbound" ? rcvprn : (sndprn || rcvprn),
       sndpor: pick(r, ["SNDPOR", "senderPort"]), rcvpor: pick(r, ["RCVPOR", "receiverPort"]),
       createdMs, createdAt: iso(createdMs),
-      reference: ref.value, referenceField: ref.field,
+      reference: ref.value, referenceField: ref.field,references:refs,
     };
   }).filter((d) => d.docnum !== "");
 }

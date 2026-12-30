@@ -99,3 +99,13 @@ test('Shared explicit unposted reference is held without claiming duplicate post
  const alone=run([row('1')+'SAME',row('2')+'SAME'],[st('1'),st('2')]);
  assert.equal(alone.verdict,'ATTENTION');assert.deepEqual(batchIds(alone),[]);
 });
+test('Historical posting/dispatch on final, edited or unknown counterpart blocks the ready ID',()=>{
+ for(const current of ['68','70','99']){
+  const r=run([row('1')+'SAME',row('2','2',current)+'SAME'],[st('1'),st('2','53'),st('2',current).replace('080000','083000')]);
+  assert.equal(r.verdict,'ATTENTION',current);assert.deepEqual(batchIds(r),[]);
+  assert.deepEqual(r.duplicateRisks[0].postedDocnums,['2']);
+  assert.deepEqual(r.duplicateRisks[0].relatedDocnums,['1','2']);
+ }
+ const r=run([row('1')+'SAME',row('2','1','14').replace(',TEST,SYS,',',SYS,TEST,')+'SAME'],[st('1'),st('2','14')]);
+ assert.equal(r.verdict,'ATTENTION');assert.deepEqual(batchIds(r),[]);assert.deepEqual(r.duplicateRisks[0].postedDocnums,['2']);
+});

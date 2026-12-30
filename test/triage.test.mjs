@@ -224,5 +224,5 @@ test('specific partner direction overrides fallback; contradictory exact modes r
 });
 test('large single cluster with distinct references keeps exact advisory batches without duplicate or skipped IDs',()=>{
  const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued','20261230')]);
- ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1),reference:'PO-FICTION-'+i}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
+ ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1),reference:'PO-FICTION-'+i,references:[{field:'EXTERNAL_REFERENCE',value:'PO-FICTION-'+i}]}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
 });

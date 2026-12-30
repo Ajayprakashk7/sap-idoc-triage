@@ -234,3 +234,18 @@ review even if none is known posted. The reference is evidence of a potential
 identity or sequencing conflict, not proof that the documents are duplicates.
 Both are excluded from retry plans; separate references remain eligible when
 the rest of the evidence is complete.
+
+
+**Shared-reference invariant:** Within the same message type and partner, any
+two distinct exported DOCNUMs with the same explicit reference value are
+reviewed together, regardless of direction, which recognized reference column
+provided the value (all supplied recognized columns are considered), or current status (including final, edited and unknown).
+All retryable/open candidates in that group are withheld. Current and historical
+posting/dispatch statuses on any group member are noted as stronger evidence;
+the report retains all related DOCNUMs. A repeated reference alone is not proof
+of duplicate posting. A unique reference (or one shared only by a different
+known partner or message type) is not considered duplicate by this particular
+rule. The absence of a reference or unexported counterpart never proves
+uniqueness in live SAP.
+ A missing partner on a retry candidate or an IDoc with explicit references is
+incomplete identity evidence, so no advisory batch is emitted.

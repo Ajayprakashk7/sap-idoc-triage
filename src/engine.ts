@@ -54,7 +54,8 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     if(!h||h.invalid||h.conflict||h.status!==d.status||unsafePrior||
       (!Number.isFinite(d.createdMs)||d.createdMs>asOfMs||h.minMs<d.createdMs))unresolvedHistory++;
   }
-  const incompleteEvidence = ds.degraded || duplicateControlRows || unresolvedHistory>0;
+  const unresolvedIdentity=ds.idocs.filter(d=>!d.docnum||!d.mestyp||(!d.partner&&(d.reference||d.references?.some(r=>r.value)||statusInfo(d.direction,d.status)?.retrySafety==="SAFE-REPROCESS"))).length;
+  const incompleteEvidence = ds.degraded || duplicateControlRows || unresolvedHistory>0||unresolvedIdentity>0;
   const critical = new Set((cfg.criticalMessageTypes ?? DEFAULT_CRITICAL).map((s) => s.toUpperCase()));
   const stuckThreshold = cfg.stuckCollectHours ?? 4;
   const batchSize = Math.max(1, cfg.batchSize ?? 100);
@@ -99,28 +100,50 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     };
   });
 
-  // Duplicate-posting risk: same message type + partner + reference, one posted, one open.
+  // Shared-reference evidence is evaluated across ALL matching identities,
+  // independent of their current category. A final/edited/unknown counterpart
+  // may have posted earlier; even two apparently ready IDs need identity and
+  // sequencing review. Different reference fields can carry the same value.
   const duplicateRisks: DuplicateRisk[] = [];
   const riskDocnums = new Set<string>();
   const ambiguousRefDocnums=new Set<string>();
-  const byRef = new Map<string, Enriched[]>();
-  for (const e of enriched) {
-    if (!e.doc.reference) continue;
-    const k = JSON.stringify([e.doc.mestyp,e.doc.partner,e.doc.referenceField,e.doc.reference]);
-    groupBy(byRef,k,e);
-  }
-  for (const group of byRef.values()) {
-    const posted = group.filter((e) => e.category === "posted");
-    const open = group.filter((e) => OPEN_CATEGORIES.includes(e.category));
-    if ((posted.length && open.length)||open.length>1) {
-      open.forEach(e=>(posted.length?riskDocnums:ambiguousRefDocnums).add(e.doc.docnum));
-      duplicateRisks.push({
-        mestyp: group[0].doc.mestyp, partner: group[0].doc.partner,
-        reference: group[0].doc.reference, referenceField: group[0].doc.referenceField,
-        postedDocnums: posted.map((e) => e.doc.docnum).sort(),
-        riskDocnums: open.map((e) => e.doc.docnum).sort(),
-      });
+  const byRef=new Map<string,{group:Enriched[];fields:Set<string>;value:string}>();
+  for(const e of enriched){
+    const refs=[{field:e.doc.referenceField,value:e.doc.reference},...(e.doc.references??[])];
+    const distinct=new Map<string,Set<string>>();
+    for(const r of refs){
+      if(!r.value)continue;const fields=distinct.get(r.value)??new Set<string>();fields.add(r.field);distinct.set(r.value,fields);
     }
+    for(const [value,fields] of distinct){
+      const k=JSON.stringify([e.doc.mestyp,e.doc.partner,value]);
+      const bucket=byRef.get(k)??{group:[],fields:new Set<string>(),value};
+      bucket.group.push(e);for(const field of fields)bucket.fields.add(field);byRef.set(k,bucket);
+    }
+  }
+  const hasDispatchEvidence=(e:Enriched)=>{
+    const observed=new Set([e.doc.status,...(historyById.get(e.doc.docnum)?.history??[])]);
+    return [...observed].some(code=>statusInfo(e.doc.direction,code)?.category==="posted"||
+      (e.doc.direction==="outbound"&&["14","15","22"].includes(code)));
+  };
+  for (const {group,fields,value} of byRef.values()) {
+    if(new Set(group.map(e=>e.doc.docnum)).size<2)continue;
+    const actionable=group.filter(e=>OPEN_CATEGORIES.includes(e.category)||e.category==="unknown");
+    if(!actionable.length)continue;
+    const posted=group.filter(hasDispatchEvidence);
+    // Repeated reference is not proof of duplication. Any historically
+    // posted/dispatched counterpart is stronger evidence, never an all-clear.
+    for(const e of actionable){
+      if(posted.length)riskDocnums.add(e.doc.docnum);
+      else ambiguousRefDocnums.add(e.doc.docnum);
+    }
+    duplicateRisks.push({
+      mestyp:group[0].doc.mestyp,partner:group[0].doc.partner,
+      reference:value,
+      referenceField:[...fields].sort().join(" / "),
+      postedDocnums:[...new Set(posted.map(e=>e.doc.docnum))].sort(),
+      riskDocnums:[...new Set(actionable.map(e=>e.doc.docnum))].sort(),
+      relatedDocnums:[...new Set(group.map(e=>e.doc.docnum))].sort(),
+    });
   }
   duplicateRisks.sort((a, b) => `${a.mestyp}${a.reference}`.localeCompare(`${b.mestyp}${b.reference}`));
 
@@ -135,16 +158,15 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const ages = group.map((e) => e.ageHours).filter((a): a is number => a != null);
     const created = group.map((e) => e.doc.createdMs).filter((m) => !Number.isNaN(m));
     const postedRisk=group.filter(e=>riskDocnums.has(e.doc.docnum)).length;
-    const ambiguousRisk=group.filter(e=>ambiguousRefDocnums.has(e.doc.docnum)).length;
     const dupDocs=group.filter(e=>riskDocnums.has(e.doc.docnum)||ambiguousRefDocnums.has(e.doc.docnum)).map(e=>e.doc.docnum).sort();
     let retrySafety = first.info?.retrySafety ?? "UNKNOWN";
     let retryReason = first.info?.retryReason ?? `Unknown status ${first.doc.status} for ${first.doc.direction} — flagged, never guessed. Check WE02 status help.`;
     if(postedRisk===group.length){
       retrySafety="DO-NOT-REPROCESS";
-      retryReason="Duplicate-posting risk: the same reference already posted in another IDoc.";
+      retryReason="Duplicate-posting risk: the shared reference has observed posting or dispatch evidence; verify business identity and state.";
     }else if(dupDocs.length===group.length){
       retrySafety="UNKNOWN";
-      retryReason="Shared explicit reference: multiple open IDocs or an already-posted IDoc. Confirm business identity and sequencing manually; a repeated reference alone does not prove duplicates.";
+      retryReason="Shared explicit reference with another IDoc, irrespective of current status. Confirm business identity and sequencing manually; a repeated reference alone does not prove duplicates.";
     }else if(dupDocs.length){
       retryReason+=` ${dupDocs.length} doc(s) with shared-reference risk are excluded pending functional review.`;
     }
@@ -287,10 +309,11 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   else verdict = "HEALTHY";
 
   const warnings = [...ds.warnings];
+  if(unresolvedIdentity)warnings.push(`${unresolvedIdentity} IDoc(s) lack identity or partner scope needed for reference/ retry review — advisory batches withheld.`);
   if(unresolvedHistory)warnings.push(`${unresolvedHistory} IDoc(s) lack complete creation/current history timestamps, have contradictory evidence, or have a prior stage not classified safe for retry — advisory batches withheld.`);
   if (duplicateControlRows && !warnings.some(w => w.includes("duplicate DOCNUM"))) warnings.push("Duplicate DOCNUM control rows — advisory batches withheld.");
   if (unknownStatus) warnings.push(`${unknownStatus} IDoc(s) carry a status code not in the semantics table — flagged UNKNOWN, never guessed.`);
-  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference shared with another open or posted IDoc; review manually, not proof of duplicates.`);
+  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference shared across IDs; historical posting/dispatch and all current categories considered. Review manually, not proof of duplicates.`);
 
   return {
     tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: incompleteEvidence,
