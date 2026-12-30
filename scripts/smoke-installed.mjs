@@ -29,6 +29,14 @@ try{
   ['later-posted',control,status+status.replace(',64,',',53,').replace('080000','083000'),'INCOMPLETE',[],1],
   ['same-time-conflict',control,status+status.replace(',64,',',53,'),'INCOMPLETE',[],1],
   ['invalid-history-time',control,status.replace('080000','invalid'),'INCOMPLETE',[],1],
+  ['prior-inflight',control,status.replace(',64,',',62,')+status.replace('080000','083000'),'INCOMPLETE',[],1],
+  ['prior-unknown',control,status.replace(',64,',',99,')+status.replace('080000','083000'),'INCOMPLETE',[],1],
+  ['prior-ack',control.replace('1,2,64,','1,1,30,'),status.replace(',64,',',14,')+status.replace(',64,',',30,').replace('080000','083000'),'INCOMPLETE',[],1],
+  ['mixed-separators',control,status.replace('080000','08:0000'),'INCOMPLETE',[],1],
+  ['conflicting-clocks',control,status.replace('20261230,080000','2026-12-30T08:00:00Z,093000'),'INCOMPLETE',[],1],
+  ['missing-create-clock',control.replace('080000',''),status,'INCOMPLETE',[],1],
+  ['history-before-create',control,status.replace(',64,',',50,').replace('080000','070000')+status,'INCOMPLETE',[],1],
+  ['shared-unposted-reference',control.replace(/,\n$/,',SAME\n')+control.replace(/^1,/,'2,').replace(/,\n$/,',SAME\n'),status+status.replace(/^1,/,'2,'),'ATTENTION',[],1],
   ['invalid-direction-status',control.replace('1,2,64,','1,0,164,'),status,'INCOMPLETE',[],1],
  ]){
   const input=join(root,name),out=join(root,name+'-report');mkdirSync(input);

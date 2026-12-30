@@ -65,3 +65,37 @@ test('malformed controls and status rows are rejected, not silently lost',()=>{
  assert.throws(()=>run([row('1')],[st('1')+',extra']),/Malformed CSV/);
  assert.throws(()=>run([row('1')],[st('1')+'\n"unterminated']),/Malformed CSV/);
 });
+test('Any prior ambiguous or non-retry-safe status prevents a later ready code from establishing safety',()=>{
+ const cases=[
+  [row('1'),[st('1','62'),st('1').replace('080000','083000')]],
+  [row('1','1','30'),[st('1','14'),st('1','30').replace('080000','083000')]],
+  [row('1'),[st('1','99'),st('1').replace('080000','083000')]],
+ ];
+ for(const [controls,historyRows] of cases){
+   const r=run([controls],historyRows);assert.equal(r.verdict,'INCOMPLETE');assert.deepEqual(batchIds(r),[]);
+ }
+ const r=run([row('1')],[st('1','50'),st('1').replace('080000','083000')]);
+ assert.equal(r.verdict,'HEALTHY');assert.deepEqual(batchIds(r),['1']);
+});
+test('Evidence timestamps require full coherent time and all history at or after creation',()=>{
+ const cases=[
+  [row('1'),[st('1').replace('080000','08:0000')]],
+  [row('1'),[st('1').replace('20261230,080000','2026-12-30T08:00:00Z,093000')]],
+  [row('1').replace('080000',''),[st('1')]],
+  [row('1'),[st('1','50').replace('080000','070000'),st('1')]],
+ ];
+ for(const [control,historyRows] of cases){
+   const r=run([control],historyRows);assert.equal(r.verdict,'INCOMPLETE');assert.deepEqual(batchIds(r),[]);
+ }
+ for(const current of [st('1').replace('080000','08:00:00'),st('1').replace('20261230,080000','2026-12-30T08:00:00Z,080000'),st('1').replace('20261230,080000','2026-12-30T08:00:00Z,')]){
+   const r=run([row('1')],[current]);assert.equal(r.verdict,'HEALTHY');assert.deepEqual(batchIds(r),['1']);
+ }
+});
+test('Shared explicit unposted reference is held without claiming duplicate posting; distinct ready ID remains eligible',()=>{
+ const r=run([row('1')+'SAME',row('2')+'SAME',row('3')+'DIFFERENT'],[st('1'),st('2'),st('3')]);
+ assert.equal(r.verdict,'ATTENTION');assert.deepEqual(batchIds(r),['3']);
+ assert.equal(r.duplicateRisks.length,1);assert.deepEqual(r.duplicateRisks[0].postedDocnums,[]);assert.deepEqual(r.duplicateRisks[0].riskDocnums,['1','2']);
+ assert.ok(r.batchPlan.exclusions.some(e=>e.retrySafety==='UNKNOWN'&&e.docnums.includes('1')&&e.docnums.includes('2')));
+ const alone=run([row('1')+'SAME',row('2')+'SAME'],[st('1'),st('2')]);
+ assert.equal(alone.verdict,'ATTENTION');assert.deepEqual(batchIds(alone),[]);
+});

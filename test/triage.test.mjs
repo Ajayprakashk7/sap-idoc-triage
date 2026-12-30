@@ -95,7 +95,7 @@ test("no duplicate risk without a reference column value", () => {
 test("aging buckets and SLA breach by message type", () => {
   const ds = dataset(
     [row("1", 2, "51", "ORDERS", "CUST-1", "20261220"), row("2", 2, "51", "ORDERS", "CUST-1", "20261230")],
-    [st("1", "51", "err"), st("2", "51", "err")], { slaHours: { ORDERS: 24 } });
+    [st("1", "51", "err"), st("2", "51", "err", "20261230")], { slaHours: { ORDERS: 24 } });
   const a = analyze(ds, AS_OF);
   assert.equal(a.slaBreaches.length, 1);
   assert.equal(a.slaBreaches[0].docnum, "1");
@@ -104,7 +104,7 @@ test("aging buckets and SLA breach by message type", () => {
 });
 test("stuck collect detection with partner profile mode", () => {
   const ds = dataset([row("1", 1, "30", "INVOIC", "CUST-1", "20261227"), row("2", 1, "30", "INVOIC", "CUST-1", "20261230")],
-    [st("1", "30", "ready"), st("2", "30", "ready")], { stuckCollectHours: 4 },
+    [st("1", "30", "ready"), st("2", "30", "ready", "20261230")], { stuckCollectHours: 4 },
     ["CUST-1,INVOIC,outbound,,collect"]);
   const a = analyze(ds, AS_OF);
   assert.equal(a.stuckCollect.length, 1);
@@ -222,7 +222,7 @@ test('specific partner direction overrides fallback; contradictory exact modes r
  const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261228')],[st('1','64','queued')],{},['CUST-1,ORDERS,unknown,X,collect','CUST-1,ORDERS,inbound,X,immediate']);
  assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'immediate');ds.partners.push({...ds.partners[1],mode:'collect'});assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'unknown');
 });
-test('large single cluster and reference keep exact advisory batches without duplicate or skipped IDs',()=>{
- const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued')]);
- ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1)}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
+test('large single cluster with distinct references keeps exact advisory batches without duplicate or skipped IDs',()=>{
+ const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued','20261230')]);
+ ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1),reference:'PO-FICTION-'+i}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
 });

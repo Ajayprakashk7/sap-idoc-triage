@@ -49,7 +49,7 @@ export function renderMarkdown(a: Analysis): string {
   else for (const t of a.stuckCollect) lines.push(`- ${t.docnum} ${t.mestyp} status ${t.status} partner ${t.partner} age ${age(t.ageHours)} profile=${t.profileMode} — ${t.note}`);
   lines.push("", "## Duplicate-posting risks", "");
   if (!a.duplicateRisks.length) lines.push("None detected (needs a reference column; see README).", "");
-  else for (const d of a.duplicateRisks) lines.push(`- ${d.mestyp} partner ${d.partner} ${d.referenceField}=${d.reference}: already posted in ${d.postedDocnums.join(", ")}; do not reprocess ${d.riskDocnums.join(", ")} without functional confirmation.`);
+  else for (const d of a.duplicateRisks) lines.push(`- ${d.mestyp} partner ${d.partner} ${d.referenceField}=${d.reference}: ${d.postedDocnums.length? "already posted in "+d.postedDocnums.join(", "):"shared by multiple open IDocs (not proof of duplicate posting)"}; do not reprocess ${d.riskDocnums.join(", ")} without functional confirmation.`);
   lines.push("", "## Error rate by partner", "", "| Partner | Total | Errors | Error % |", "|---|---:|---:|---:|",
     ...a.errorRateByPartner.map((r) => `| ${esc(r.key)} | ${r.total} | ${r.errors} | ${r.errorRatePct}% |`),
     "", "## Error rate by message type", "", "| Message | Total | Errors | Error % |", "|---|---:|---:|---:|",
@@ -98,7 +98,7 @@ ${rows}</table>
 <h2>Aging of open IDocs</h2>${list(a.agingBuckets.map((b) => `${b.bucket}: ${b.count}`))}
 <h2>SLA breaches</h2>${list(a.slaBreaches.slice(0, 50).map((b) => `${b.docnum} ${hesc(b.mestyp)}/${b.status} partner ${hesc(b.partner)} age ${age(b.ageHours)} (SLA ${b.slaHours}h) [${b.clusterId}]`))}
 <h2>Stuck in collect/ready</h2>${list(a.stuckCollect.map((t) => `${t.docnum} ${hesc(t.mestyp)}/${t.status} partner ${hesc(t.partner)} age ${age(t.ageHours)} profile=${t.profileMode} — ${hesc(t.note)}`))}
-<h2>Duplicate-posting risks</h2>${list(a.duplicateRisks.map((d) => `${hesc(d.mestyp)} partner ${hesc(d.partner)} ${hesc(d.referenceField)}=${hesc(d.reference)}: posted ${d.postedDocnums.join(", ")}; risk ${d.riskDocnums.join(", ")}`))}
+<h2>Duplicate-posting risks</h2>${list(a.duplicateRisks.map((d) => `${hesc(d.mestyp)} partner ${hesc(d.partner)} ${hesc(d.referenceField)}=${hesc(d.reference)}: ${d.postedDocnums.length?"posted "+hesc(d.postedDocnums.join(", ")):"multiple open IDocs; confirm business identity"}; risk ${d.riskDocnums.join(", ")}`))}
 <h2>Actions (who fixes what)</h2>${list(a.actions.map((x) => `<b>${x.owner}</b> (${x.count}, ${x.clusters.join(", ")}): ${hesc(x.action)}`))}
 <h2>BD87 reprocess batch plan (plan only)</h2><p>${hesc(a.batchPlan.note)}</p>
 ${list(a.batchPlan.batches.map((b) => `Batch ${b.batch} [${b.clusterId} ${hesc(b.mestyp)}/${b.status}] ${b.docnums.length}: ${b.docnums.join(", ")}`))}

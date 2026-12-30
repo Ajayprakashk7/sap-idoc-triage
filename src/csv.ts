@@ -64,7 +64,7 @@ export function parseSapDateTime(date: string, time = ""): number {
   if (!d) return NaN;
   const hh=(value:string):number[]|null=>{
     if(!value)return [0,0,0];
-    const m=/^(\d{2}):?(\d{2}):?(\d{2})$/.exec(value)||/^(\d{2}):(\d{2})$/.exec(value);
+    const m=/^(\d{2})(\d{2})(\d{2})$/.exec(value)||/^(\d{2}):(\d{2}):(\d{2})$/.exec(value)||/^(\d{2}):(\d{2})$/.exec(value);
     if(!m)return null;
     return [+m[1],+m[2],+(m[3]??0)];
   };
@@ -75,6 +75,7 @@ export function parseSapDateTime(date: string, time = ""): number {
   const [y,mo,day]=dt?[+dt[1],+dt[2],+dt[3]]:sap?[+sap[1],+sap[2],+sap[3]]:[+european![3],+european![2],+european![1]];
   if(y<100||mo<1||mo>12||day<1||day>31)return NaN;
   const hm=dt?.[4]!==undefined?[+dt[4],+dt[5],+(dt[6]??0)]:hh(t);
+  if(dt?.[4]!==undefined&&t){const separate=hh(t);if(!separate||separate.some((v,i)=>v!==hm?.[i]))return NaN;}
   if(!hm||hm[0]>23||hm[1]>59||hm[2]>59)return NaN;
   const ms=Date.UTC(y,mo-1,day,hm[0],hm[1],hm[2],Number((dt?.[7]??"").padEnd(3,"0")));
   const check=new Date(ms);if(check.getUTCDate()!==day||check.getUTCMonth()!==mo-1||check.getUTCFullYear()!==y)return NaN;
@@ -82,6 +83,17 @@ export function parseSapDateTime(date: string, time = ""): number {
   const offset=zone.slice(1).replace(":","");const zh=+offset.slice(0,2),zm=+offset.slice(2);
   if(zh>23||zm>59)return NaN;
   return ms-(zone[0]==="+"?1:-1)*(zh*60+zm)*60000;
+}
+/** Evidence requires a complete clock, unlike CLI date-only convenience.
+ * An embedded full clock and separate field must agree exactly to seconds. */
+export function parseEvidenceDateTime(date:string,time=""):number {
+  const d=(date??"").trim(),t=(time??"").trim();
+  const complete=/^(?:\d{6}|\d{2}:\d{2}:\d{2})$/;
+  if(t&&!complete.test(t))return NaN;
+  if(/[T ]\d{2}:\d{2}/.test(d)){
+    if(!/[T ]\d{2}:\d{2}:\d{2}/.test(d))return NaN;
+  }else if(!t)return NaN;
+  return parseSapDateTime(d,t);
 }
 export function iso(ms: number): string { return Number.isNaN(ms) ? "" : new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"); }
 export const HOUR = 3_600_000;

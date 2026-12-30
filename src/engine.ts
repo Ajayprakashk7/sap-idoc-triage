@@ -33,13 +33,14 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const duplicateControlRows = uniqueDocnums.size !== ds.idocs.length;
   if(!Number.isFinite(asOfMs))throw new Error("Invalid as-of timestamp");
   if(!cfg||typeof cfg!=="object"||Array.isArray(cfg)||cfg.batchSize!==undefined&&(!Number.isSafeInteger(cfg.batchSize)||cfg.batchSize<1))throw new Error("Invalid batch configuration");
-  const historyById=new Map<string,{ms:number;status:string;conflict:boolean;invalid:boolean;history:Set<string>}>();
+  const historyById=new Map<string,{ms:number;minMs:number;status:string;conflict:boolean;invalid:boolean;history:Set<string>}>();
   for(const event of ds.statuses){
     if(!uniqueDocnums.has(event.docnum))continue; // wider history exports may include unrelated IDs
     let row=historyById.get(event.docnum);
-    if(!row){row={ms:-Infinity,status:"",conflict:false,invalid:false,history:new Set()};historyById.set(event.docnum,row);}
+    if(!row){row={ms:-Infinity,minMs:Infinity,status:"",conflict:false,invalid:false,history:new Set()};historyById.set(event.docnum,row);}
     row.history.add(event.status);
     if(!Number.isFinite(event.ms)||event.ms>asOfMs||!event.status){row.invalid=true;continue;}
+    row.minMs=Math.min(row.minMs,event.ms);
     if(event.ms>row.ms){row.ms=event.ms;row.status=event.status;row.conflict=false;}
     else if(event.ms===row.ms&&event.status!==row.status)row.conflict=true;
   }
@@ -48,10 +49,10 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const h=historyById.get(d.docnum),info=statusInfo(d.direction,d.status);
     const unsafePrior=info?.retrySafety==="SAFE-REPROCESS"&&h&&[...h.history].some(code=>{
       const prior=statusInfo(d.direction,code);
-      return prior?.category==="posted"||prior?.category==="final"||prior?.category==="edited"||code==="52";
+      return prior?.retrySafety!=="SAFE-REPROCESS";
     });
     if(!h||h.invalid||h.conflict||h.status!==d.status||unsafePrior||
-      (info?.retrySafety==="SAFE-REPROCESS"&&(!Number.isFinite(d.createdMs)||h.ms<d.createdMs)))unresolvedHistory++;
+      (!Number.isFinite(d.createdMs)||d.createdMs>asOfMs||h.minMs<d.createdMs))unresolvedHistory++;
   }
   const incompleteEvidence = ds.degraded || duplicateControlRows || unresolvedHistory>0;
   const critical = new Set((cfg.criticalMessageTypes ?? DEFAULT_CRITICAL).map((s) => s.toUpperCase()));
@@ -101,17 +102,18 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   // Duplicate-posting risk: same message type + partner + reference, one posted, one open.
   const duplicateRisks: DuplicateRisk[] = [];
   const riskDocnums = new Set<string>();
+  const ambiguousRefDocnums=new Set<string>();
   const byRef = new Map<string, Enriched[]>();
   for (const e of enriched) {
     if (!e.doc.reference) continue;
-    const k = `${e.doc.mestyp}|${e.doc.partner}|${e.doc.referenceField}|${e.doc.reference}`;
+    const k = JSON.stringify([e.doc.mestyp,e.doc.partner,e.doc.referenceField,e.doc.reference]);
     groupBy(byRef,k,e);
   }
   for (const group of byRef.values()) {
     const posted = group.filter((e) => e.category === "posted");
     const open = group.filter((e) => OPEN_CATEGORIES.includes(e.category));
-    if (posted.length && open.length) {
-      open.forEach((e) => riskDocnums.add(e.doc.docnum));
+    if ((posted.length && open.length)||open.length>1) {
+      open.forEach(e=>(posted.length?riskDocnums:ambiguousRefDocnums).add(e.doc.docnum));
       duplicateRisks.push({
         mestyp: group[0].doc.mestyp, partner: group[0].doc.partner,
         reference: group[0].doc.reference, referenceField: group[0].doc.referenceField,
@@ -132,14 +134,19 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const first = group[0];
     const ages = group.map((e) => e.ageHours).filter((a): a is number => a != null);
     const created = group.map((e) => e.doc.createdMs).filter((m) => !Number.isNaN(m));
-    const dupDocs = group.filter((e) => riskDocnums.has(e.doc.docnum)).map((e) => e.doc.docnum).sort();
+    const postedRisk=group.filter(e=>riskDocnums.has(e.doc.docnum)).length;
+    const ambiguousRisk=group.filter(e=>ambiguousRefDocnums.has(e.doc.docnum)).length;
+    const dupDocs=group.filter(e=>riskDocnums.has(e.doc.docnum)||ambiguousRefDocnums.has(e.doc.docnum)).map(e=>e.doc.docnum).sort();
     let retrySafety = first.info?.retrySafety ?? "UNKNOWN";
     let retryReason = first.info?.retryReason ?? `Unknown status ${first.doc.status} for ${first.doc.direction} — flagged, never guessed. Check WE02 status help.`;
-    if (dupDocs.length === group.length && dupDocs.length > 0) {
-      retrySafety = "DO-NOT-REPROCESS";
-      retryReason = "Duplicate-posting risk: the same reference already posted in another IDoc.";
-    } else if (dupDocs.length > 0) {
-      retryReason += ` ${dupDocs.length} doc(s) in this cluster carry duplicate-posting risk and are excluded from the batch plan.`;
+    if(postedRisk===group.length){
+      retrySafety="DO-NOT-REPROCESS";
+      retryReason="Duplicate-posting risk: the same reference already posted in another IDoc.";
+    }else if(dupDocs.length===group.length){
+      retrySafety="UNKNOWN";
+      retryReason="Shared explicit reference: multiple open IDocs or an already-posted IDoc. Confirm business identity and sequencing manually; a repeated reference alone does not prove duplicates.";
+    }else if(dupDocs.length){
+      retryReason+=` ${dupDocs.length} doc(s) with shared-reference risk are excluded pending functional review.`;
     }
     // Status semantics may identify a normally retryable code, but no
     // actionable batch is supportable when the supplied control/history
@@ -233,7 +240,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   for (const c of clusters) {
     if (!OPEN_CATEGORIES.includes(c.category) && c.category !== "unknown") continue;
     const eligible = !incompleteEvidence && c.retrySafety === "SAFE-REPROCESS"
-      ? c.docnums.filter((d) => !riskDocnums.has(d)) : [];
+      ? c.docnums.filter((d) => !riskDocnums.has(d)&&!ambiguousRefDocnums.has(d)) : [];
     for (let i = 0; i < eligible.length; i += batchSize) {
       batches.push({
         batch: batches.length + 1, clusterId: c.id, mestyp: c.mestyp, status: c.status,
@@ -246,10 +253,10 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const excluded = c.docnums.filter((d) => !eligibleSet.has(d));
     if (excluded.length) {
       exclusions.push({
-        clusterId: c.id, mestyp: c.mestyp, status: c.status, retrySafety: c.retrySafety,
+        clusterId: c.id, mestyp: c.mestyp, status: c.status, retrySafety: c.retrySafety==="SAFE-REPROCESS"?"UNKNOWN":c.retrySafety,
         count: excluded.length, docnums: excluded,
         reason: c.retrySafety === "SAFE-REPROCESS"
-          ? "Duplicate-posting risk: same reference already posted elsewhere."
+          ? "Shared-reference risk: confirm business identity, sequence and posting state before considering any retry."
           : `${c.retrySafety}: ${c.retryReason}`,
       });
     }
@@ -276,14 +283,14 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   if (enriched.length === 0 || incompleteEvidence) verdict = "INCOMPLETE";
   else if (criticalBreach || slaBreaches.length >= 10 || (summary.oldestOpenAgeHours ?? 0) > 168
     || (duplicateRisks.length > 0 && slaBreaches.length > 0)) verdict = "CRITICAL-BACKLOG";
-  else if (errorDocs.length > 0 || slaBreaches.length > 0 || stuckCollect.length > 0 || unknownStatus > 0) verdict = "ATTENTION";
+  else if (errorDocs.length > 0 || slaBreaches.length > 0 || stuckCollect.length > 0 || unknownStatus > 0 || duplicateRisks.length>0) verdict = "ATTENTION";
   else verdict = "HEALTHY";
 
   const warnings = [...ds.warnings];
-  if(unresolvedHistory)warnings.push(`${unresolvedHistory} IDoc(s) lack current, consistent, time-resolved status evidence or have prior posting/final/edited evidence — advisory batches withheld.`);
+  if(unresolvedHistory)warnings.push(`${unresolvedHistory} IDoc(s) lack complete creation/current history timestamps, have contradictory evidence, or have a prior stage not classified safe for retry — advisory batches withheld.`);
   if (duplicateControlRows && !warnings.some(w => w.includes("duplicate DOCNUM"))) warnings.push("Duplicate DOCNUM control rows — advisory batches withheld.");
   if (unknownStatus) warnings.push(`${unknownStatus} IDoc(s) carry a status code not in the semantics table — flagged UNKNOWN, never guessed.`);
-  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference already posted in another IDoc.`);
+  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference shared with another open or posted IDoc; review manually, not proof of duplicates.`);
 
   return {
     tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: incompleteEvidence,

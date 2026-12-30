@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { parseCsv, parseSapDateTime, iso, pick, pickField, normalizeHeader } from "./csv.js";
+import { parseCsv, parseEvidenceDateTime, iso, pick, pickField, normalizeHeader } from "./csv.js";
 import { columnMapping, required } from "./column-mapping.js";
 import { padStatus } from "./status.js";
 import type { Config, Dataset, Direction, Idoc, InputFile, PartnerProfile, StatusRecord } from "./types.js";
@@ -50,7 +50,7 @@ export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
     const direction = directionOf(pick(r, required.EDIDC.direct));
     const sndprn = pick(r, ["SNDPRN", "senderPartner", "sender"]);
     const rcvprn = pick(r, ["RCVPRN", "receiverPartner", "receiver"]);
-    const createdMs = parseSapDateTime(
+    const createdMs = parseEvidenceDateTime(
       pick(r, ["CREDAT", "createdDate", "createdAt", "created"]),
       pick(r, ["CRETIM", "createdTime"]));
     const ref = pickField(r, ["EXTERNAL_REFERENCE", "REFEXT", "REFERENCE", "REFINT", "REFGRP", "REFMES"]);
@@ -80,8 +80,7 @@ export function parseStatuses(rows: Record<string, string>[]): StatusRecord[] {
       text, stacod: pick(r, ["STACOD", "statusCode"]),
       messageClass: pick(r, ["ARBGB", "messageClass", "MSGID"]),
       messageNumber: pick(r, ["MSGNO", "messageNumber", "MSGNR"]),
-      ms: (()=>{const date=pick(r,["LOGDAT","date","timestamp"]),time=pick(r,["LOGTIM","time"]);
-        return time||/[T ]\d{2}:\d{2}/.test(date)?parseSapDateTime(date,time):NaN;})(),
+      ms: parseEvidenceDateTime(pick(r,["LOGDAT","date","timestamp"]),pick(r,["LOGTIM","time"])),
       uname: pick(r, ["UNAME", "user", "changedBy"]),
     };
   }).filter((s) => s.docnum !== "");

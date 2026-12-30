@@ -214,9 +214,10 @@ After `npm run build`, run `node scripts/benchmark.mjs 12000` for an offline, fi
 **Evidence and output boundaries:** A nonempty EDIDS file is insufficient on its own.
 Every control DOCNUM must have a resolvable latest status matching EDIDC, with a
 valid timestamp, no competing status at the latest timestamp, and no later record
-than the requested analysis time. A normally retryable status with prior posting,
-partial posting, final or edited evidence, or inconsistent creation time, is not
-eligible. Missing or contradictory in-scope history yields INCOMPLETE and withholds
+than the requested analysis time. A normally retryable status is withheld if any prior in-scope status is unknown
+or not explicitly retry-safe. Every control creation time and history time must
+be explicit to seconds and chronologically consistent; split and embedded clock
+fields must agree. No stage is inferred safe from a later ready status. Missing or contradictory in-scope history yields INCOMPLETE and withholds
 all advisory batches; an incomplete result also fails the default and critical
 CI gates. This does not establish that EDIDC/EDIDS exports are exhaustive, recent
 or from the same live client: human review in WE02/BD87 remains mandatory.
@@ -226,3 +227,10 @@ export files and invalid config JSON are rejected. Reports and init templates
 never replace existing files, including input files or symlinks. Select a fresh
 output directory or name each run; `npm run example` creates a fresh temporary
 report folder. Collisions are usage/input failures (exit 64).
+
+
+Two or more open IDocs sharing an explicit reference are held for functional
+review even if none is known posted. The reference is evidence of a potential
+identity or sequencing conflict, not proof that the documents are duplicates.
+Both are excluded from retry plans; separate references remain eligible when
+the rest of the evidence is complete.
