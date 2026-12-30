@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { parseCsv, parseSapDateTime, iso, pick, pickField } from "./csv.js";
+import { parseCsv, parseEvidenceDateTime, iso, pick, pickField, normalizeHeader } from "./csv.js";
 import { columnMapping, required } from "./column-mapping.js";
 import { padStatus } from "./status.js";
 import type { Config, Dataset, Direction, Idoc, InputFile, PartnerProfile, StatusRecord } from "./types.js";
@@ -32,7 +32,9 @@ or WE02/WE05 list -> export. Keep DOCNUM identical in both files. See README.`;
 function findFile(dir: string, patterns: RegExp[]): string | null {
   if (!existsSync(dir)) return null;
   const names = readdirSync(dir).sort();
-  for (const p of patterns) { const hit = names.find((n) => p.test(n)); if (hit) return hit; }
+  const hits=names.filter(n=>patterns.some(p=>p.test(n)));
+  if(hits.length>1)throw new Error("Competing exports for one evidence table; provide one source file");
+  if(hits.length===1)return hits[0];
   return null;
 }
 function sha256(text: string): string { return createHash("sha256").update(text).digest("hex"); }
@@ -43,15 +45,27 @@ export function directionOf(raw: string): Direction {
   return "unknown";
 }
 
+/** Export IDs are data identifiers, not markup, whitespace or shell input.
+ * SAP DOCNUM is normally NUMC16; safe synthetic IDs remain supported for fixtures.
+ * Status tokens may be unknown, not silently normalized into known statuses. */
+export function validateEvidenceTokens(idocs:Idoc[],statuses:StatusRecord[]):void {
+  const docnum=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id);
+  const status=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/.test(id);
+  const mestyp=(id:string)=>typeof id==="string"&&/^[A-Za-z0-9_/][A-Za-z0-9_./-]{0,63}$/.test(id);
+  if(idocs.some(d=>!docnum(d.docnum)||!status(d.status)||!mestyp(d.mestyp))||statuses.some(s=>!docnum(s.docnum)||!status(s.status)))
+    throw new Error("Invalid evidence identifier: DOCNUM, status or message-type token");
+}
+
 export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
   return rows.map((r) => {
     const direction = directionOf(pick(r, required.EDIDC.direct));
     const sndprn = pick(r, ["SNDPRN", "senderPartner", "sender"]);
     const rcvprn = pick(r, ["RCVPRN", "receiverPartner", "receiver"]);
-    const createdMs = parseSapDateTime(
+    const createdMs = parseEvidenceDateTime(
       pick(r, ["CREDAT", "createdDate", "createdAt", "created"]),
       pick(r, ["CRETIM", "createdTime"]));
-    const ref = pickField(r, ["EXTERNAL_REFERENCE", "REFEXT", "REFERENCE", "REFINT", "REFGRP", "REFMES"]);
+    const refs=["EXTERNAL_REFERENCE","REFEXT","REFERENCE","REFINT","REFGRP","REFMES"].map(field=>pickField(r,[field])).filter(ref=>ref.value);
+    const ref=refs[0]??{field:"",value:""};
     return {
       docnum: pick(r, required.EDIDC.docnum),
       direct: pick(r, required.EDIDC.direct), direction,
@@ -62,7 +76,7 @@ export function parseIdocs(rows: Record<string, string>[]): Idoc[] {
       partner: direction === "inbound" ? sndprn : direction === "outbound" ? rcvprn : (sndprn || rcvprn),
       sndpor: pick(r, ["SNDPOR", "senderPort"]), rcvpor: pick(r, ["RCVPOR", "receiverPort"]),
       createdMs, createdAt: iso(createdMs),
-      reference: ref.value, referenceField: ref.field,
+      reference: ref.value, referenceField: ref.field,references:refs,
     };
   }).filter((d) => d.docnum !== "");
 }
@@ -78,7 +92,7 @@ export function parseStatuses(rows: Record<string, string>[]): StatusRecord[] {
       text, stacod: pick(r, ["STACOD", "statusCode"]),
       messageClass: pick(r, ["ARBGB", "messageClass", "MSGID"]),
       messageNumber: pick(r, ["MSGNO", "messageNumber", "MSGNR"]),
-      ms: parseSapDateTime(pick(r, ["LOGDAT", "date", "timestamp"]), pick(r, ["LOGTIM", "time"])),
+      ms: parseEvidenceDateTime(pick(r,["LOGDAT","date","timestamp"]),pick(r,["LOGTIM","time"])),
       uname: pick(r, ["UNAME", "user", "changedBy"]),
     };
   }).filter((s) => s.docnum !== "");
@@ -119,23 +133,43 @@ export function loadDataset(dir: string): Dataset {
   const rows = mappingText == null ? null : parseCsv(mappingText);
   const mapHeaders = rows && columnMapping(rows);
   if (rows) files[files.length - 1].rows = rows.length;
+  const essential=(table:"EDIDC"|"EDIDS")=>(headers:string[])=>{
+    const mapped=mapHeaders?.(table)(headers)??headers;
+    const keys=mapped.map(normalizeHeader);
+    for(const aliases of Object.values(required[table])){
+      const matches=aliases.filter(a=>keys.includes(normalizeHeader(a)));
+      if(matches.length!==1)throw new Error(`${table}: missing or ambiguous essential column ${aliases[0]}`);
+    }
+    return mapped;
+  };
   const edidcText = read(edidcName);
   if (edidcText == null) warnings.push("No EDIDC export found (edidc.csv) — nothing to analyse.");
-  else { idocs = parseIdocs(parseCsv(edidcText, mapHeaders?.("EDIDC"))); files[files.length - 1].rows = idocs.length; }
+  else {
+    const raw=parseCsv(edidcText,essential("EDIDC"));
+    if(raw.some(r=>Object.values(required.EDIDC).some(a=>!pick(r,a))))throw new Error("EDIDC: row lacks essential identity/status/direction/message type");
+    idocs=parseIdocs(raw);files[files.length-1].rows=idocs.length;
+  }
   const edidsText = read(edidsName);
   if (edidsText == null) warnings.push("No EDIDS export found (edids.csv) — degraded mode: clusters use status code only, verdict INCOMPLETE.");
-  else { statuses = parseStatuses(parseCsv(edidsText, mapHeaders?.("EDIDS"))); files[files.length - 1].rows = statuses.length; }
+  else {
+    const raw=parseCsv(edidsText,essential("EDIDS"));
+    if(raw.some(r=>Object.values(required.EDIDS).some(a=>!pick(r,a))))throw new Error("EDIDS: row lacks essential identity/status");
+    statuses=parseStatuses(raw);files[files.length-1].rows=statuses.length;
+  }
   const partnerText = read(partnerName);
   if (partnerText != null) { partners = parsePartners(parseCsv(partnerText)); files[files.length - 1].rows = partners.length; }
   const configText = read(configName);
   if (configText != null) {
     try { config = JSON.parse(configText) as Config; files[files.length - 1].rows = 1; }
-    catch { warnings.push("config.json is not valid JSON — defaults used."); }
+    catch { throw new Error("Invalid config.json"); }
   }
   if (idocs.length && idocs.every((d) => Number.isNaN(d.createdMs))) warnings.push("No parseable CREDAT/CRETIM in EDIDC — aging/SLA unavailable.");
   if (idocs.some((d) => d.direction === "unknown")) warnings.push("Some IDocs have unknown DIRECT (expected 1=outbound, 2=inbound).");
   const seen = new Set<string>(); let dup = 0;
   for (const d of idocs) { if (seen.has(d.docnum)) dup++; seen.add(d.docnum); }
   if (dup) warnings.push(`${dup} duplicate DOCNUM row(s) in EDIDC export.`);
-  return { idocs, statuses, partners, config, files, warnings, degraded: edidsText == null };
+  const missingStatusEvidence = edidsText == null || (idocs.length > 0 && statuses.length === 0);
+  if (edidsText != null && missingStatusEvidence) warnings.push("EDIDS contains no status evidence for the nonempty control export — advisory batches withheld.");
+  validateEvidenceTokens(idocs,statuses);
+  return { idocs, statuses, partners, config, files, warnings, degraded: missingStatusEvidence || dup > 0 };
 }

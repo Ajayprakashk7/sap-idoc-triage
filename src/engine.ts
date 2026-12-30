@@ -1,20 +1,23 @@
+import {validateEvidenceTokens} from "./loader.js";
 import { HOUR, iso, round1 } from "./csv.js";
 import { signatureFor } from "./signature.js";
 import { DEFAULT_CRITICAL, ERROR_CATEGORIES, OPEN_CATEGORIES, statusInfo, type StatusInfo } from "./status.js";
-import type { Analysis, Cluster, Dataset, Diff, DuplicateRisk, Idoc, RateRow, StatusRecord } from "./types.js";
+import type { Analysis, Cluster, Dataset, Diff, DuplicateRisk, Idoc, RateRow, StatusRecord, PartnerProfile } from "./types.js";
 
 export const TOOL_VERSION = "1.0.0";
 
 /** Business-hours age: counts only hours on non-weekend, non-holiday days (UTC). */
 export function businessAgeHours(startMs: number, endMs: number, weekendDays = [0, 6], holidays: string[] = []): number {
-  if (Number.isNaN(startMs) || endMs <= startMs) return 0;
+  if (!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<=startMs||Number.isNaN(new Date(startMs).getTime())||Number.isNaN(new Date(endMs).getTime())) return 0;
   const holidaySet = new Set(holidays);
   let hours = 0;
-  for (let t = startMs; t < endMs; t += HOUR) {
-    const d = new Date(t);
-    if (weekendDays.includes(d.getUTCDay())) continue;
-    if (holidaySet.has(d.toISOString().slice(0, 10))) continue;
-    hours += Math.min(1, (endMs - t) / HOUR);
+  // Slice at UTC day boundaries; an hour starting before midnight is not wholly
+  // a business hour if the next day is a weekend/holiday. Day slices also avoid
+  // hourly loops for years of stale IDocs.
+  for(let t=startMs;t<endMs;){
+    const d=new Date(t),next=Math.min(endMs,Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate()+1));
+    if(!weekendDays.includes(d.getUTCDay())&&!holidaySet.has(d.toISOString().slice(0,10)))hours+=(next-t)/HOUR;
+    t=next;
   }
   return round1(hours);
 }
@@ -26,7 +29,35 @@ interface Enriched {
 }
 
 export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analysis {
+  validateEvidenceTokens(ds.idocs,ds.statuses);
   const cfg = ds.config;
+  const uniqueDocnums = new Set(ds.idocs.map(d => d.docnum));
+  const duplicateControlRows = uniqueDocnums.size !== ds.idocs.length;
+  if(!Number.isFinite(asOfMs))throw new Error("Invalid as-of timestamp");
+  if(!cfg||typeof cfg!=="object"||Array.isArray(cfg)||cfg.batchSize!==undefined&&(!Number.isSafeInteger(cfg.batchSize)||cfg.batchSize<1))throw new Error("Invalid batch configuration");
+  const historyById=new Map<string,{ms:number;minMs:number;status:string;conflict:boolean;invalid:boolean;history:Set<string>}>();
+  for(const event of ds.statuses){
+    if(!uniqueDocnums.has(event.docnum))continue; // wider history exports may include unrelated IDs
+    let row=historyById.get(event.docnum);
+    if(!row){row={ms:-Infinity,minMs:Infinity,status:"",conflict:false,invalid:false,history:new Set()};historyById.set(event.docnum,row);}
+    row.history.add(event.status);
+    if(!Number.isFinite(event.ms)||event.ms>asOfMs||!event.status){row.invalid=true;continue;}
+    row.minMs=Math.min(row.minMs,event.ms);
+    if(event.ms>row.ms){row.ms=event.ms;row.status=event.status;row.conflict=false;}
+    else if(event.ms===row.ms&&event.status!==row.status)row.conflict=true;
+  }
+  let unresolvedHistory=0;
+  for(const d of ds.idocs){
+    const h=historyById.get(d.docnum),info=statusInfo(d.direction,d.status);
+    const unsafePrior=info?.retrySafety==="SAFE-REPROCESS"&&h&&[...h.history].some(code=>{
+      const prior=statusInfo(d.direction,code);
+      return prior?.retrySafety!=="SAFE-REPROCESS";
+    });
+    if(!h||h.invalid||h.conflict||h.status!==d.status||unsafePrior||
+      (!Number.isFinite(d.createdMs)||d.createdMs>asOfMs||h.minMs<d.createdMs))unresolvedHistory++;
+  }
+  const unresolvedIdentity=ds.idocs.filter(d=>!d.docnum||!d.mestyp||(!d.partner&&(d.reference||d.references?.some(r=>r.value)||statusInfo(d.direction,d.status)?.retrySafety==="SAFE-REPROCESS"))).length;
+  const incompleteEvidence = ds.degraded || duplicateControlRows || unresolvedHistory>0||unresolvedIdentity>0;
   const critical = new Set((cfg.criticalMessageTypes ?? DEFAULT_CRITICAL).map((s) => s.toUpperCase()));
   const stuckThreshold = cfg.stuckCollectHours ?? 4;
   const batchSize = Math.max(1, cfg.batchSize ?? 100);
@@ -46,8 +77,13 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     const prev = latest.get(k);
     if (!prev || (s.ms || 0) >= (prev.ms || 0)) latest.set(k, s);
   }
-  const profileFor = (d: Idoc) => ds.partners.find((p) =>
-    p.partner === d.partner && p.mestyp === d.mestyp && (p.direction === d.direction || p.direction === "unknown"));
+  const profiles=new Map<string,PartnerProfile|null>();
+  const profileKey=(partner:string,mestyp:string,direction:string)=>JSON.stringify([partner,mestyp,direction]);
+  for(const p of ds.partners){const key=profileKey(p.partner,p.mestyp,p.direction);if(!profiles.has(key))profiles.set(key,p);else if(profiles.get(key)?.mode!==p.mode)profiles.set(key,null);}
+  const profileFor=(d:Idoc)=>{const key=profileKey(d.partner,d.mestyp,d.direction);return profiles.has(key)?profiles.get(key):profiles.get(profileKey(d.partner,d.mestyp,"unknown"));};
+  const groupBy=<T>(map:Map<string,T[]>,key:string,value:T)=>{const group=map.get(key);if(group)group.push(value);else map.set(key,[value]);};
+  const max=(values:number[])=>values.reduce((a,b)=>Math.max(a,b),-Infinity);
+  const min=(values:number[])=>values.reduce((a,b)=>Math.min(a,b),Infinity);
 
   const enriched: Enriched[] = ds.idocs.map((doc) => {
     const info = statusInfo(doc.direction, doc.status);
@@ -66,27 +102,50 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     };
   });
 
-  // Duplicate-posting risk: same message type + partner + reference, one posted, one open.
+  // Shared-reference evidence is evaluated across ALL matching identities,
+  // independent of their current category. A final/edited/unknown counterpart
+  // may have posted earlier; even two apparently ready IDs need identity and
+  // sequencing review. Different reference fields can carry the same value.
   const duplicateRisks: DuplicateRisk[] = [];
   const riskDocnums = new Set<string>();
-  const byRef = new Map<string, Enriched[]>();
-  for (const e of enriched) {
-    if (!e.doc.reference) continue;
-    const k = `${e.doc.mestyp}|${e.doc.partner}|${e.doc.referenceField}|${e.doc.reference}`;
-    byRef.set(k, [...(byRef.get(k) ?? []), e]);
-  }
-  for (const group of byRef.values()) {
-    const posted = group.filter((e) => e.category === "posted");
-    const open = group.filter((e) => OPEN_CATEGORIES.includes(e.category));
-    if (posted.length && open.length) {
-      open.forEach((e) => riskDocnums.add(e.doc.docnum));
-      duplicateRisks.push({
-        mestyp: group[0].doc.mestyp, partner: group[0].doc.partner,
-        reference: group[0].doc.reference, referenceField: group[0].doc.referenceField,
-        postedDocnums: posted.map((e) => e.doc.docnum).sort(),
-        riskDocnums: open.map((e) => e.doc.docnum).sort(),
-      });
+  const ambiguousRefDocnums=new Set<string>();
+  const byRef=new Map<string,{group:Enriched[];fields:Set<string>;value:string}>();
+  for(const e of enriched){
+    const refs=[{field:e.doc.referenceField,value:e.doc.reference},...(e.doc.references??[])];
+    const distinct=new Map<string,Set<string>>();
+    for(const r of refs){
+      if(!r.value)continue;const fields=distinct.get(r.value)??new Set<string>();fields.add(r.field);distinct.set(r.value,fields);
     }
+    for(const [value,fields] of distinct){
+      const k=JSON.stringify([e.doc.mestyp,e.doc.partner,value]);
+      const bucket=byRef.get(k)??{group:[],fields:new Set<string>(),value};
+      bucket.group.push(e);for(const field of fields)bucket.fields.add(field);byRef.set(k,bucket);
+    }
+  }
+  const hasDispatchEvidence=(e:Enriched)=>{
+    const observed=new Set([e.doc.status,...(historyById.get(e.doc.docnum)?.history??[])]);
+    return [...observed].some(code=>statusInfo(e.doc.direction,code)?.category==="posted"||
+      (e.doc.direction==="outbound"&&["14","15","22"].includes(code)));
+  };
+  for (const {group,fields,value} of byRef.values()) {
+    if(new Set(group.map(e=>e.doc.docnum)).size<2)continue;
+    const actionable=group.filter(e=>OPEN_CATEGORIES.includes(e.category)||e.category==="unknown");
+    if(!actionable.length)continue;
+    const posted=group.filter(hasDispatchEvidence);
+    // Repeated reference is not proof of duplication. Any historically
+    // posted/dispatched counterpart is stronger evidence, never an all-clear.
+    for(const e of actionable){
+      if(posted.length)riskDocnums.add(e.doc.docnum);
+      else ambiguousRefDocnums.add(e.doc.docnum);
+    }
+    duplicateRisks.push({
+      mestyp:group[0].doc.mestyp,partner:group[0].doc.partner,
+      reference:value,
+      referenceField:[...fields].sort().join(" / "),
+      postedDocnums:[...new Set(posted.map(e=>e.doc.docnum))].sort(),
+      riskDocnums:[...new Set(actionable.map(e=>e.doc.docnum))].sort(),
+      relatedDocnums:[...new Set(group.map(e=>e.doc.docnum))].sort(),
+    });
   }
   duplicateRisks.sort((a, b) => `${a.mestyp}${a.reference}`.localeCompare(`${b.mestyp}${b.reference}`));
 
@@ -94,23 +153,34 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const clusterMap = new Map<string, Enriched[]>();
   for (const e of enriched) {
     const k = `${e.doc.direction}|${e.doc.mestyp}|${e.doc.status}|${e.signature}`;
-    clusterMap.set(k, [...(clusterMap.get(k) ?? []), e]);
+    groupBy(clusterMap,k,e);
   }
   const clusters: Cluster[] = [...clusterMap.entries()].map(([key, group]) => {
     const first = group[0];
     const ages = group.map((e) => e.ageHours).filter((a): a is number => a != null);
     const created = group.map((e) => e.doc.createdMs).filter((m) => !Number.isNaN(m));
-    const dupDocs = group.filter((e) => riskDocnums.has(e.doc.docnum)).map((e) => e.doc.docnum).sort();
+    const postedRisk=group.filter(e=>riskDocnums.has(e.doc.docnum)).length;
+    const dupDocs=group.filter(e=>riskDocnums.has(e.doc.docnum)||ambiguousRefDocnums.has(e.doc.docnum)).map(e=>e.doc.docnum).sort();
     let retrySafety = first.info?.retrySafety ?? "UNKNOWN";
     let retryReason = first.info?.retryReason ?? `Unknown status ${first.doc.status} for ${first.doc.direction} — flagged, never guessed. Check WE02 status help.`;
-    if (dupDocs.length === group.length && dupDocs.length > 0) {
-      retrySafety = "DO-NOT-REPROCESS";
-      retryReason = "Duplicate-posting risk: the same reference already posted in another IDoc.";
-    } else if (dupDocs.length > 0) {
-      retryReason += ` ${dupDocs.length} doc(s) in this cluster carry duplicate-posting risk and are excluded from the batch plan.`;
+    if(postedRisk===group.length){
+      retrySafety="DO-NOT-REPROCESS";
+      retryReason="Duplicate-posting risk: the shared reference has observed posting or dispatch evidence; verify business identity and state.";
+    }else if(dupDocs.length===group.length){
+      retrySafety="UNKNOWN";
+      retryReason="Shared explicit reference with another IDoc, irrespective of current status. Confirm business identity and sequencing manually; a repeated reference alone does not prove duplicates.";
+    }else if(dupDocs.length){
+      retryReason+=` ${dupDocs.length} doc(s) with shared-reference risk are excluded pending functional review.`;
+    }
+    // Status semantics may identify a normally retryable code, but no
+    // actionable batch is supportable when the supplied control/history
+    // evidence is globally incomplete or contains duplicate identities.
+    if (incompleteEvidence && retrySafety === "SAFE-REPROCESS") {
+      retrySafety = "UNKNOWN";
+      retryReason = "Incomplete control/status evidence: inspect corrected exports before constructing a reprocess plan.";
     }
     const breachCount = group.filter((e) => e.breach).length;
-    const oldestAge = ages.length ? Math.max(...ages) : null;
+    const oldestAge = ages.length ? max(ages) : null;
     const isCritical = critical.has(first.doc.mestyp);
     const open = OPEN_CATEGORIES.includes(first.category);
     const score = (open ? 1000 : 0) + group.length * 10 + breachCount * 25 + (isCritical && open ? 50 : 0)
@@ -122,8 +192,8 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
       exampleText: group.find((e) => e.exampleText)?.exampleText ?? "",
       count: group.length, docnums: group.map((e) => e.doc.docnum).sort(),
       partners: [...new Set(group.map((e) => e.doc.partner).filter(Boolean))].sort(),
-      oldestAt: created.length ? iso(Math.min(...created)) : "",
-      newestAt: created.length ? iso(Math.max(...created)) : "",
+      oldestAt: created.length ? iso(min(created)) : "",
+      newestAt: created.length ? iso(max(created)) : "",
       oldestAgeHours: oldestAge, slaHours: first.slaHours, breachCount,
       critical: isCritical, stuckCount: group.filter((e) => e.stuck).length,
       retrySafety, retryReason,
@@ -193,8 +263,8 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const exclusions: Analysis["batchPlan"]["exclusions"] = [];
   for (const c of clusters) {
     if (!OPEN_CATEGORIES.includes(c.category) && c.category !== "unknown") continue;
-    const eligible = c.retrySafety === "SAFE-REPROCESS"
-      ? c.docnums.filter((d) => !riskDocnums.has(d)) : [];
+    const eligible = !incompleteEvidence && c.retrySafety === "SAFE-REPROCESS"
+      ? c.docnums.filter((d) => !riskDocnums.has(d)&&!ambiguousRefDocnums.has(d)) : [];
     for (let i = 0; i < eligible.length; i += batchSize) {
       batches.push({
         batch: batches.length + 1, clusterId: c.id, mestyp: c.mestyp, status: c.status,
@@ -203,13 +273,14 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
           : "BD87/RSEOUT00: dispatch after confirming port/RFC health",
       });
     }
-    const excluded = c.docnums.filter((d) => !eligible.includes(d));
+    const eligibleSet=new Set(eligible);
+    const excluded = c.docnums.filter((d) => !eligibleSet.has(d));
     if (excluded.length) {
       exclusions.push({
-        clusterId: c.id, mestyp: c.mestyp, status: c.status, retrySafety: c.retrySafety,
+        clusterId: c.id, mestyp: c.mestyp, status: c.status, retrySafety: c.retrySafety==="SAFE-REPROCESS"?"UNKNOWN":c.retrySafety,
         count: excluded.length, docnums: excluded,
         reason: c.retrySafety === "SAFE-REPROCESS"
-          ? "Duplicate-posting risk: same reference already posted elsewhere."
+          ? "Shared-reference risk: confirm business identity, sequence and posting state before considering any retry."
           : `${c.retrySafety}: ${c.retryReason}`,
       });
     }
@@ -227,30 +298,33 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     unknownStatus, clusters: clusters.length,
     slaBreaches: slaBreaches.length, stuckCollect: stuckCollect.length,
     duplicateRisks: duplicateRisks.length,
-    oldestOpenAgeHours: oldestOpen.length ? Math.max(...oldestOpen) : null,
+    oldestOpenAgeHours: oldestOpen.length ? max(oldestOpen) : null,
     errorRatePct: enriched.length ? round1((errorDocs.length / enriched.length) * 100) : 0,
   };
 
   let verdict: Analysis["verdict"];
   const criticalBreach = slaBreaches.some((b) => critical.has(b.mestyp));
-  if (enriched.length === 0 || ds.degraded) verdict = "INCOMPLETE";
+  if (enriched.length === 0 || incompleteEvidence) verdict = "INCOMPLETE";
   else if (criticalBreach || slaBreaches.length >= 10 || (summary.oldestOpenAgeHours ?? 0) > 168
     || (duplicateRisks.length > 0 && slaBreaches.length > 0)) verdict = "CRITICAL-BACKLOG";
-  else if (errorDocs.length > 0 || slaBreaches.length > 0 || stuckCollect.length > 0 || unknownStatus > 0) verdict = "ATTENTION";
+  else if (errorDocs.length > 0 || slaBreaches.length > 0 || stuckCollect.length > 0 || unknownStatus > 0 || duplicateRisks.length>0) verdict = "ATTENTION";
   else verdict = "HEALTHY";
 
   const warnings = [...ds.warnings];
+  if(unresolvedIdentity)warnings.push(`${unresolvedIdentity} IDoc(s) lack identity or partner scope needed for reference/ retry review — advisory batches withheld.`);
+  if(unresolvedHistory)warnings.push(`${unresolvedHistory} IDoc(s) lack complete creation/current history timestamps, have contradictory evidence, or have a prior stage not classified safe for retry — advisory batches withheld.`);
+  if (duplicateControlRows && !warnings.some(w => w.includes("duplicate DOCNUM"))) warnings.push("Duplicate DOCNUM control rows — advisory batches withheld.");
   if (unknownStatus) warnings.push(`${unknownStatus} IDoc(s) carry a status code not in the semantics table — flagged UNKNOWN, never guessed.`);
-  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference already posted in another IDoc.`);
+  if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference shared across IDs; historical posting/dispatch and all current categories considered. Review manually, not proof of duplicates.`);
 
   return {
-    tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: ds.degraded,
+    tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: incompleteEvidence,
     summary, clusters, agingBuckets, slaBreaches, stuckCollect, duplicateRisks,
     errorRateByPartner: rates((e) => e.doc.partner),
     errorRateByMessageType: rates((e) => e.doc.mestyp),
     actions,
     batchPlan: {
-      note: "PLAN ONLY — this tool never connects to SAP and never reprocesses. A human executes (or not) in BD87 after fixing causes and confirming duplicates.",
+      note: "PLAN ONLY — this tool never connects to SAP and never reprocesses. A human executes (or not) in BD87 after fixing causes and confirming duplicates."+ (incompleteEvidence ? " Incomplete/duplicate control or status evidence: no advisory batches emitted." : ""),
       batchSize, batches, exclusions,
     },
     diff: previous ? diffClusters(analyze({ ...previous, config: { ...previous.config, ...cfg } }, asOfMs), clusters) : null,

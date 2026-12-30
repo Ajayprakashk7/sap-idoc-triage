@@ -9,6 +9,8 @@ export interface Idoc {
   mestyp: string; idoctp: string; sndprn: string; rcvprn: string; partner: string;
   sndpor: string; rcvpor: string; createdMs: number; createdAt: string;
   reference: string; referenceField: string;
+  /** All explicitly supplied recognized reference values, not only primary. */
+  references?: {field:string;value:string}[];
 }
 export interface StatusRecord {
   docnum: string; status: string; text: string; stacod: string;
@@ -40,7 +42,7 @@ export interface Cluster {
 }
 export interface SlaBreach { docnum: string; mestyp: string; direction: Direction; status: string; partner: string; createdAt: string; ageHours: number; slaHours: number; clusterId: string }
 export interface StuckCollect { docnum: string; mestyp: string; direction: Direction; status: string; partner: string; ageHours: number; profileMode: string; note: string }
-export interface DuplicateRisk { mestyp: string; partner: string; reference: string; referenceField: string; postedDocnums: string[]; riskDocnums: string[] }
+export interface DuplicateRisk { mestyp: string; partner: string; reference: string; referenceField: string; postedDocnums: string[]; riskDocnums: string[]; relatedDocnums?: string[] }
 export interface RateRow { key: string; total: number; errors: number; errorRatePct: number }
 export interface ActionItem { owner: Owner; action: string; clusters: string[]; count: number }
 export interface Batch { batch: number; clusterId: string; mestyp: string; status: string; docnums: string[]; note: string }
@@ -52,6 +54,7 @@ export interface Diff {
 }
 export interface Analysis {
   tool: string; version: string; asOf: string; verdict: Verdict; degraded: boolean;
+  privacyMode?: "pseudonymised";
   summary: {
     total: number; inbound: number; outbound: number; open: number; errors: number;
     posted: number; finalOrEdited: number; unknownStatus: number;

@@ -17,7 +17,8 @@ cluster, aging/SLA evidence, duplicate-posting warnings and an ordered BD87 batc
 - **Zero runtime dependencies.** TypeScript, Node ≥ 20, MIT.
 - **Deterministic** with `--as-of`: same inputs, same report, byte for byte.
 - **Anonymiser** (`--anonymise`): partners/users become stable hashed pseudonyms
-  (`PARTNER-<sha256[:8]>`) so reports can be shared outside the team.
+  (`PARTNER-<sha256[:8]>`); derived text and diff keys are withheld or tokenized.
+  This is pseudonymisation, not automatic approval to share.
 
 ## Quick start (<60 seconds, clone-and-run)
 
@@ -30,7 +31,7 @@ npm install
 npm run build
 node dist/cli.js analyze examples/sample-exports \
   --previous examples/previous-exports \
-  --as-of 2026-12-30T09:00:00Z --out examples --name sample-report --fail-on never
+  --as-of 2026-12-30T09:00:00Z --out review-output --name sample-report --fail-on never
 ```
 
 Real captured output on the bundled fictional backlog (39 IDocs):
@@ -42,7 +43,7 @@ Verdict: CRITICAL-BACKLOG — 39 IDocs, 30 open, 18 errors, 16 clusters, 27 SLA 
   C003 outbound INVOIC/30 x5 SAFE-REPROCESS — idoc ready for dispatch ale
   C004 outbound INVOIC/02 x4 SAFE-REPROCESS — error passing data to port <val> rfc destination unavailable
   C005 outbound DELVRY/29 x3 FIX-CONFIG-FIRST — no partner profile for partner <val> message type delvry
-Reports: examples/sample-report.md/.html/.json
+Reports: review-output/sample-report.md/.html/.json
 ```
 
 The full generated report is in [`examples/sample-report.md`](examples/sample-report.md)
@@ -75,6 +76,7 @@ SE16/SE16N on **EDIDS** for the same DOCNUM range:
 If your export has message class/number instead (`ARBGB`, `MSGNO`, `MSGV1..MSGV4`),
 those are accepted too. **Without EDIDS the run is degraded**: clusters fall back to
 status code only and the verdict is `INCOMPLETE` — flagged, never papered over.
+A missing or empty status export for nonempty controls, or duplicate DOCNUM control rows, withholds advisory batches until evidence is corrected. Unknown direction and overlength status codes are not coerced into known status semantics.
 
 ### 3. `partner-profiles.csv` (optional) — WE20 summary
 
@@ -194,9 +196,27 @@ console.log(analysis.verdict, analysis.clusters[0]);
 ## Privacy
 
 Fixtures in this repo are fictional. Your exports may contain partner numbers and
-user names: keep them local, and use `--anonymise` before sharing a report.
-DOCNUMs and message types are kept under anonymisation because they are the
-evidence keys a reviewer re-checks in WE02.
+user names: keep them local. `--anonymise` generates a pseudonymised report for
+review, never a guarantee that it is suitable for external disclosure. It uses
+case-insensitive stable partner/user pseudonyms, withholds original example
+status text, replaces normalized signatures and cluster/snapshot keys with
+stable opaque tokens, and tokenizes business references and source file names.
+Prior-only names are considered when `--previous` is used. JSON field names
+remain structural and unchanged. DOCNUMs and message types are generally retained
+as WE02 evidence keys (observed known identity spellings and their NFKC/uppercase
+forms are redacted; this does not detect transliterations, arbitrary aliases or
+other sensitive content); counts, timestamps,
+relationships, classifications and input hashes remain. Unkeyed deterministic
+hashes are linkable and vulnerable to guesses of low-entropy source values.
+Never publish such reports, even pseudonymised, without owner approval and
+manual review of remaining business-sensitive identifiers. This is not
+regulatory anonymisation or a mechanism to share employer records.
+
+DOCNUM and status/message-type fields require safe bounded identifier tokens
+(SAP DOCNUM is normally NUMC16; safe synthetic alphanumeric IDs are supported).
+Markup-shaped identifiers are rejected. Other source text is escaped at each
+Markdown/HTML interpolation; reports do not execute source content or fetch
+remote assets. A static HTML Content Security Policy adds defense in depth.
 
 ## Contributing
 
@@ -204,3 +224,47 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [ISSUES.md](ISSUES.md), or pick a
 [good first issue](https://github.com/Ajayprakashk7/sap-idoc-triage/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). `npm test` runs the full suite (build + `node --test`).
 
 MIT © Ajay Prakash
+
+### Synthetic scale check
+
+After `npm run build`, run `node scripts/benchmark.mjs 12000` for an offline, fictional single-cluster workload with 1,000 partner-profile rows. Group accumulation, profile lookup and batch exclusion use indexed/linear operations rather than quadratic copying or scans. On the development Mac, three 12,000-IDoc engine runs were 358–377 ms before and 27–39 ms after; one 150,000-IDoc run was 452 ms, all IDs retained in advisory batches. These are local engine-only measurements on synthetic data, not production SAP end-to-end timings. Business-hour aging partitions at day boundaries, and conflicting exact partner-profile modes are left unknown rather than guessed.
+
+
+**Evidence and output boundaries:** A nonempty EDIDS file is insufficient on its own.
+Every control DOCNUM must have a resolvable latest status matching EDIDC, with a
+valid timestamp, no competing status at the latest timestamp, and no later record
+than the requested analysis time. A normally retryable status is withheld if any prior in-scope status is unknown
+or not explicitly retry-safe. Every control creation time and history time must
+be explicit to seconds and chronologically consistent; split and embedded clock
+fields must agree. No stage is inferred safe from a later ready status. Missing or contradictory in-scope history yields INCOMPLETE and withholds
+all advisory batches; an incomplete result also fails the default and critical
+CI gates. This does not establish that EDIDC/EDIDS exports are exhaustive, recent
+or from the same live client: human review in WE02/BD87 remains mandatory.
+
+Malformed row widths, duplicate columns, missing required identifiers, competing
+export files and invalid config JSON are rejected. Reports and init templates
+never replace existing files, including input files or symlinks. Select a fresh
+output directory or name each run; `npm run example` creates a fresh temporary
+report folder. Collisions are usage/input failures (exit 64).
+
+
+Two or more open IDocs sharing an explicit reference are held for functional
+review even if none is known posted. The reference is evidence of a potential
+identity or sequencing conflict, not proof that the documents are duplicates.
+Both are excluded from retry plans; separate references remain eligible when
+the rest of the evidence is complete.
+
+
+**Shared-reference invariant:** Within the same message type and partner, any
+two distinct exported DOCNUMs with the same explicit reference value are
+reviewed together, regardless of direction, which recognized reference column
+provided the value (all supplied recognized columns are considered), or current status (including final, edited and unknown).
+All retryable/open candidates in that group are withheld. Current and historical
+posting/dispatch statuses on any group member are noted as stronger evidence;
+the report retains all related DOCNUMs. A repeated reference alone is not proof
+of duplicate posting. A unique reference (or one shared only by a different
+known partner or message type) is not considered duplicate by this particular
+rule. The absence of a reference or unexported counterpart never proves
+uniqueness in live SAP.
+ A missing partner on a retry candidate or an IDoc with explicit references is
+incomplete identity evidence, so no advisory batch is emitted.

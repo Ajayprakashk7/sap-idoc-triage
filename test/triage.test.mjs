@@ -73,7 +73,7 @@ test("retry-safety rules per status", () => {
     ["53", 2, "DO-NOT-REPROCESS"], ["68", 2, "DO-NOT-REPROCESS"], ["30", 1, "SAFE-REPROCESS"],
     ["29", 1, "FIX-CONFIG-FIRST"], ["02", 1, "SAFE-REPROCESS"]];
   for (const [status, direct, expected] of cases) {
-    const ds = dataset([row("1", direct, status, "ORDERS", "P-1", "20261230")], [st("1", status, "x")]);
+    const ds = dataset([row("1", direct, status, "ORDERS", "P-1", "20261230")], [st("1", status, "x", "20261230")]);
     assert.equal(analyze(ds, AS_OF).clusters[0].retrySafety, expected, status);
   }
 });
@@ -95,7 +95,7 @@ test("no duplicate risk without a reference column value", () => {
 test("aging buckets and SLA breach by message type", () => {
   const ds = dataset(
     [row("1", 2, "51", "ORDERS", "CUST-1", "20261220"), row("2", 2, "51", "ORDERS", "CUST-1", "20261230")],
-    [st("1", "51", "err"), st("2", "51", "err")], { slaHours: { ORDERS: 24 } });
+    [st("1", "51", "err"), st("2", "51", "err", "20261230")], { slaHours: { ORDERS: 24 } });
   const a = analyze(ds, AS_OF);
   assert.equal(a.slaBreaches.length, 1);
   assert.equal(a.slaBreaches[0].docnum, "1");
@@ -104,7 +104,7 @@ test("aging buckets and SLA breach by message type", () => {
 });
 test("stuck collect detection with partner profile mode", () => {
   const ds = dataset([row("1", 1, "30", "INVOIC", "CUST-1", "20261227"), row("2", 1, "30", "INVOIC", "CUST-1", "20261230")],
-    [st("1", "30", "ready"), st("2", "30", "ready")], { stuckCollectHours: 4 },
+    [st("1", "30", "ready"), st("2", "30", "ready", "20261230")], { stuckCollectHours: 4 },
     ["CUST-1,INVOIC,outbound,,collect"]);
   const a = analyze(ds, AS_OF);
   assert.equal(a.stuckCollect.length, 1);
@@ -140,7 +140,7 @@ test("missing EDIDS = degraded INCOMPLETE, clusters still produced", () => {
 });
 test("clean backlog is HEALTHY; fresh ready/collect do not alarm", () => {
   const ds = dataset([row("1", 2, "53", "ORDERS", "C-1", "20261230"), row("2", 2, "64", "ORDERS", "C-1", "20261230")],
-    [st("1", "53", "posted"), st("2", "64", "ready")]);
+    [st("1", "53", "posted", "20261230"), st("2", "64", "ready", "20261230")]);
   assert.equal(analyze(ds, AS_OF).verdict, "HEALTHY");
 });
 test("error rates by partner and message type", () => {
@@ -198,9 +198,9 @@ test("CLI exit codes: critical=2, healthy=0, never=0, usage=64", () => {
   const out = mkdtempSync(join(tmpdir(), "idoc-out-"));
   const run = (args) => spawnSync("node", ["dist/cli.js", ...args], { encoding: "utf8" });
   assert.equal(run(["analyze", "examples/sample-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out]).status, 2);
-  assert.equal(run(["analyze", "examples/clean-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out]).status, 0);
-  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "never"]).status, 0);
-  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "critical"]).status, 2);
+  assert.equal(run(["analyze", "examples/clean-exports", "--as-of", "2026-12-30T09:00:00Z", "--out", out, "--name", "clean"]).status, 0);
+  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "never", "--name", "never"]).status, 0);
+  assert.equal(run(["analyze", "examples/sample-exports", "--out", out, "--fail-on", "critical", "--name", "critical"]).status, 2);
   assert.equal(run(["bogus"]).status, 64);
   const json = JSON.parse(readFileSync(join(out, "idoc-triage-report.json"), "utf8"));
   assert.equal(json.tool, "sap-idoc-triage");
@@ -211,4 +211,18 @@ test("CLI init + schemas + statuses", () => {
   assert.match(readFileSync(join(dir, "edidc.csv"), "utf8"), /DOCNUM,DIRECT,STATUS/);
   assert.match(execFileSync("node", ["dist/cli.js", "schemas"], { encoding: "utf8" }), /EDIDC/);
   assert.match(execFileSync("node", ["dist/cli.js", "statuses"], { encoding: "utf8" }), /51/);
+});
+
+test('business hours partition exactly at midnight into weekends and holidays',()=>{
+ assert.equal(businessAgeHours(Date.UTC(2026,11,25,23,30),Date.UTC(2026,11,26,0,30)),0.5);
+ assert.equal(businessAgeHours(Date.UTC(2026,11,27,23,30),Date.UTC(2026,11,28,0,30)),0.5);
+ assert.equal(businessAgeHours(Date.UTC(2026,11,28,23,30),Date.UTC(2026,11,29,0,30),[0,6],['2026-12-29']),0.5);
+});
+test('specific partner direction overrides fallback; contradictory exact modes remain unknown',()=>{
+ const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261228')],[st('1','64','queued')],{},['CUST-1,ORDERS,unknown,X,collect','CUST-1,ORDERS,inbound,X,immediate']);
+ assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'immediate');ds.partners.push({...ds.partners[1],mode:'collect'});assert.equal(analyze(ds,AS_OF).stuckCollect[0].profileMode,'unknown');
+});
+test('large single cluster with distinct references keeps exact advisory batches without duplicate or skipped IDs',()=>{
+ const ds=dataset([row('1',2,'64','ORDERS','CUST-1','20261230','PO-FICTION')],[st('1','64','queued','20261230')]);
+ ds.idocs=Array.from({length:5000},(_,i)=>({...ds.idocs[0],docnum:String(i+1),reference:'PO-FICTION-'+i,references:[{field:'EXTERNAL_REFERENCE',value:'PO-FICTION-'+i}]}));ds.statuses=ds.idocs.map(d=>({...ds.statuses[0],docnum:d.docnum,ms:d.createdMs}));const r=analyze(ds,AS_OF);assert.equal(r.summary.total,5000);assert.equal(r.clusters.length,1);const ids=r.batchPlan.batches.flatMap(b=>b.docnums);assert.equal(ids.length,5000);assert.equal(new Set(ids).size,5000);
 });
