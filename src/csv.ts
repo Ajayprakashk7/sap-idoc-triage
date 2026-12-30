@@ -20,12 +20,12 @@ export function parseCsv(text: string, mapHeaders?: (headers: string[]) => strin
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && clean[i + 1] === "\n") i++;
       row.push(field); field = "";closed=false;
-      if (row.some((v) => v.trim() !== "")) rows.push(row);
+      if (row.length>1||row.some((v) => v.trim() !== "")) rows.push(row);
       row = [];
     } else {if(closed)throw new Error("Malformed CSV after quoted field");field += c;}
   }
   row.push(field);
-  if (row.some((v) => v.trim() !== "")) rows.push(row);
+  if (row.length>1||row.some((v) => v.trim() !== "")) rows.push(row);
   const raw = (rows[0] ?? []).map((h) => h.trim());
   if(quoted)throw new Error("Malformed CSV: unterminated quoted field");
   const headers = mapHeaders ? mapHeaders(raw) : raw;
@@ -33,7 +33,7 @@ export function parseCsv(text: string, mapHeaders?: (headers: string[]) => strin
     throw new Error("Malformed CSV: empty or duplicate header");
   if(rows.slice(1).some(r=>r.length!==headers.length))throw new Error("Malformed CSV: row width differs from header");
   return rows.slice(1).map((r) => {
-    const o: Record<string, string> = {};
+    const o: Record<string, string> = Object.create(null);
     headers.forEach((h, i) => { o[h] = (r[i] ?? "").trim(); });
     return o;
   });

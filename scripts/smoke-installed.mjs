@@ -25,7 +25,11 @@ try{
   ['valid',control,status,'HEALTHY',['1'],0],
   ['empty-history',control,'','INCOMPLETE',[],1],
   ['duplicate',control+control,status,'INCOMPLETE',[],1],
-  ['invalid-direction-status',control.replace('1,2,64,','1,0,164,'),status,'ATTENTION',[],1],
+  ['partial-history',control+control.replace(/^1,/,'2,'),status,'INCOMPLETE',[],1],
+  ['later-posted',control,status+status.replace(',64,',',53,').replace('080000','083000'),'INCOMPLETE',[],1],
+  ['same-time-conflict',control,status+status.replace(',64,',',53,'),'INCOMPLETE',[],1],
+  ['invalid-history-time',control,status.replace('080000','invalid'),'INCOMPLETE',[],1],
+  ['invalid-direction-status',control.replace('1,2,64,','1,0,164,'),status,'INCOMPLETE',[],1],
  ]){
   const input=join(root,name),out=join(root,name+'-report');mkdirSync(input);
   const controlPath=join(input,'edidc.csv'),historyPath=join(input,'edids.csv');
@@ -36,6 +40,13 @@ try{
   const report=JSON.parse(readFileSync(join(out,'idoc-triage-report.json'),'utf8'));
   assert.equal(report.verdict,wanted);assert.deepEqual(report.batchPlan.batches.flatMap(b=>b.docnums),ids);
   assert.deepEqual([controlPath,historyPath].map(p=>sha(readFileSync(p))),before);
+  const repeated=spawnSync(process.execPath,[cli,'analyze',input,'--out',out,'--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8',timeout:15000});
+  assert.equal(repeated.status,64, repeated.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(join(out,'idoc-triage-report.json'),'utf8')),report);
+  assert.deepEqual([controlPath,historyPath].map(p=>sha(readFileSync(p))),before);
+  const config=join(input,'config.json');writeFileSync(config,'{"fictional":true}');
+  const collision=spawnSync(process.execPath,[cli,'analyze',input,'--out',input,'--name','config','--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8',timeout:15000});
+  assert.equal(collision.status,64);assert.equal(readFileSync(config,'utf8'),'{"fictional":true}');
   console.log(name,wanted,'batch IDs',ids.length,'source unchanged');
  }
  console.log('Exact installed package SHA-256:',sha(readFileSync(tar)));

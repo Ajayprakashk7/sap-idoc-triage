@@ -30,7 +30,7 @@ npm install
 npm run build
 node dist/cli.js analyze examples/sample-exports \
   --previous examples/previous-exports \
-  --as-of 2026-12-30T09:00:00Z --out examples --name sample-report --fail-on never
+  --as-of 2026-12-30T09:00:00Z --out review-output --name sample-report --fail-on never
 ```
 
 Real captured output on the bundled fictional backlog (39 IDocs):
@@ -42,7 +42,7 @@ Verdict: CRITICAL-BACKLOG — 39 IDocs, 30 open, 18 errors, 16 clusters, 27 SLA 
   C003 outbound INVOIC/30 x5 SAFE-REPROCESS — idoc ready for dispatch ale
   C004 outbound INVOIC/02 x4 SAFE-REPROCESS — error passing data to port <val> rfc destination unavailable
   C005 outbound DELVRY/29 x3 FIX-CONFIG-FIRST — no partner profile for partner <val> message type delvry
-Reports: examples/sample-report.md/.html/.json
+Reports: review-output/sample-report.md/.html/.json
 ```
 
 The full generated report is in [`examples/sample-report.md`](examples/sample-report.md)
@@ -209,3 +209,20 @@ MIT © Ajay Prakash
 ### Synthetic scale check
 
 After `npm run build`, run `node scripts/benchmark.mjs 12000` for an offline, fictional single-cluster workload with 1,000 partner-profile rows. Group accumulation, profile lookup and batch exclusion use indexed/linear operations rather than quadratic copying or scans. On the development Mac, three 12,000-IDoc engine runs were 358–377 ms before and 27–39 ms after; one 150,000-IDoc run was 452 ms, all IDs retained in advisory batches. These are local engine-only measurements on synthetic data, not production SAP end-to-end timings. Business-hour aging partitions at day boundaries, and conflicting exact partner-profile modes are left unknown rather than guessed.
+
+
+**Evidence and output boundaries:** A nonempty EDIDS file is insufficient on its own.
+Every control DOCNUM must have a resolvable latest status matching EDIDC, with a
+valid timestamp, no competing status at the latest timestamp, and no later record
+than the requested analysis time. A normally retryable status with prior posting,
+partial posting, final or edited evidence, or inconsistent creation time, is not
+eligible. Missing or contradictory in-scope history yields INCOMPLETE and withholds
+all advisory batches; an incomplete result also fails the default and critical
+CI gates. This does not establish that EDIDC/EDIDS exports are exhaustive, recent
+or from the same live client: human review in WE02/BD87 remains mandatory.
+
+Malformed row widths, duplicate columns, missing required identifiers, competing
+export files and invalid config JSON are rejected. Reports and init templates
+never replace existing files, including input files or symlinks. Select a fresh
+output directory or name each run; `npm run example` creates a fresh temporary
+report folder. Collisions are usage/input failures (exit 64).

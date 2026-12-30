@@ -19,7 +19,7 @@
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
     "test": "npm run build && node --test test/*.test.mjs",
-    "example": "npm run build && node dist/cli.js analyze examples/sample-exports --previous examples/previous-exports --as-of 2026-12-30T09:00:00Z --out examples --name sample-report --fail-on never"
+    "example": "npm run build && node scripts/example.mjs"
   },
   "devDependencies": { "@types/node": "^22.0.0", "typescript": "^5.6.0" }
 }
