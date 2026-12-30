@@ -66,19 +66,16 @@ export const STATUS_TABLE: StatusInfo[] = [
 ];
 
 const byKey = new Map(STATUS_TABLE.map((s) => [`${s.direction}:${s.code}`, s]));
-const byCode = new Map<string, StatusInfo[]>();
-for (const s of STATUS_TABLE) byCode.set(s.code, [...(byCode.get(s.code) ?? []), s]);
 
 export function padStatus(raw: string): string {
   const v = (raw ?? "").trim();
-  return /^\d+$/.test(v) ? v.padStart(2, "0").slice(-2) : v.toUpperCase();
+  return /^\d{1,2}$/.test(v) ? v.padStart(2, "0") : v.toUpperCase();
 }
 
 /** Look up semantics. Unknown codes are flagged, never guessed. */
 export function statusInfo(direction: Direction, code: string): StatusInfo | null {
-  if (direction !== "unknown") return byKey.get(`${direction}:${code}`) ?? null;
-  const all = byCode.get(code) ?? [];
-  return all.length === 1 ? all[0] : null;
+  if (direction === "unknown") return null;
+  return byKey.get(`${direction}:${code}`) ?? null;
 }
 export const OPEN_CATEGORIES: Category[] = ["ready", "collect", "application-error", "ale-error", "port-error"];
 export const ERROR_CATEGORIES: Category[] = ["application-error", "ale-error", "port-error"];

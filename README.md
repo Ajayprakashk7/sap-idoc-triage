@@ -75,6 +75,7 @@ SE16/SE16N on **EDIDS** for the same DOCNUM range:
 If your export has message class/number instead (`ARBGB`, `MSGNO`, `MSGV1..MSGV4`),
 those are accepted too. **Without EDIDS the run is degraded**: clusters fall back to
 status code only and the verdict is `INCOMPLETE` — flagged, never papered over.
+A missing or empty status export for nonempty controls, or duplicate DOCNUM control rows, withholds advisory batches until evidence is corrected. Unknown direction and overlength status codes are not coerced into known status semantics.
 
 ### 3. `partner-profiles.csv` (optional) — WE20 summary
 

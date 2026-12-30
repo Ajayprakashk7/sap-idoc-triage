@@ -137,5 +137,7 @@ export function loadDataset(dir: string): Dataset {
   const seen = new Set<string>(); let dup = 0;
   for (const d of idocs) { if (seen.has(d.docnum)) dup++; seen.add(d.docnum); }
   if (dup) warnings.push(`${dup} duplicate DOCNUM row(s) in EDIDC export.`);
-  return { idocs, statuses, partners, config, files, warnings, degraded: edidsText == null };
+  const missingStatusEvidence = edidsText == null || (idocs.length > 0 && statuses.length === 0);
+  if (edidsText != null && missingStatusEvidence) warnings.push("EDIDS contains no status evidence for the nonempty control export — advisory batches withheld.");
+  return { idocs, statuses, partners, config, files, warnings, degraded: missingStatusEvidence || dup > 0 };
 }

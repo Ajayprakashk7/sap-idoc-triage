@@ -29,6 +29,9 @@ interface Enriched {
 
 export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analysis {
   const cfg = ds.config;
+  const uniqueDocnums = new Set(ds.idocs.map(d => d.docnum));
+  const duplicateControlRows = uniqueDocnums.size !== ds.idocs.length;
+  const incompleteEvidence = ds.degraded || duplicateControlRows;
   const critical = new Set((cfg.criticalMessageTypes ?? DEFAULT_CRITICAL).map((s) => s.toUpperCase()));
   const stuckThreshold = cfg.stuckCollectHours ?? 4;
   const batchSize = Math.max(1, cfg.batchSize ?? 100);
@@ -116,6 +119,13 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
     } else if (dupDocs.length > 0) {
       retryReason += ` ${dupDocs.length} doc(s) in this cluster carry duplicate-posting risk and are excluded from the batch plan.`;
     }
+    // Status semantics may identify a normally retryable code, but no
+    // actionable batch is supportable when the supplied control/history
+    // evidence is globally incomplete or contains duplicate identities.
+    if (incompleteEvidence && retrySafety === "SAFE-REPROCESS") {
+      retrySafety = "UNKNOWN";
+      retryReason = "Incomplete control/status evidence: inspect corrected exports before constructing a reprocess plan.";
+    }
     const breachCount = group.filter((e) => e.breach).length;
     const oldestAge = ages.length ? max(ages) : null;
     const isCritical = critical.has(first.doc.mestyp);
@@ -200,7 +210,7 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
   const exclusions: Analysis["batchPlan"]["exclusions"] = [];
   for (const c of clusters) {
     if (!OPEN_CATEGORIES.includes(c.category) && c.category !== "unknown") continue;
-    const eligible = c.retrySafety === "SAFE-REPROCESS"
+    const eligible = !incompleteEvidence && c.retrySafety === "SAFE-REPROCESS"
       ? c.docnums.filter((d) => !riskDocnums.has(d)) : [];
     for (let i = 0; i < eligible.length; i += batchSize) {
       batches.push({
@@ -241,24 +251,25 @@ export function analyze(ds: Dataset, asOfMs: number, previous?: Dataset): Analys
 
   let verdict: Analysis["verdict"];
   const criticalBreach = slaBreaches.some((b) => critical.has(b.mestyp));
-  if (enriched.length === 0 || ds.degraded) verdict = "INCOMPLETE";
+  if (enriched.length === 0 || incompleteEvidence) verdict = "INCOMPLETE";
   else if (criticalBreach || slaBreaches.length >= 10 || (summary.oldestOpenAgeHours ?? 0) > 168
     || (duplicateRisks.length > 0 && slaBreaches.length > 0)) verdict = "CRITICAL-BACKLOG";
   else if (errorDocs.length > 0 || slaBreaches.length > 0 || stuckCollect.length > 0 || unknownStatus > 0) verdict = "ATTENTION";
   else verdict = "HEALTHY";
 
   const warnings = [...ds.warnings];
+  if (duplicateControlRows && !warnings.some(w => w.includes("duplicate DOCNUM"))) warnings.push("Duplicate DOCNUM control rows — advisory batches withheld.");
   if (unknownStatus) warnings.push(`${unknownStatus} IDoc(s) carry a status code not in the semantics table — flagged UNKNOWN, never guessed.`);
   if (duplicateRisks.length) warnings.push(`${duplicateRisks.length} duplicate-posting risk reference(s): same partner/message type/reference already posted in another IDoc.`);
 
   return {
-    tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: ds.degraded,
+    tool: "sap-idoc-triage", version: TOOL_VERSION, asOf: iso(asOfMs), verdict, degraded: incompleteEvidence,
     summary, clusters, agingBuckets, slaBreaches, stuckCollect, duplicateRisks,
     errorRateByPartner: rates((e) => e.doc.partner),
     errorRateByMessageType: rates((e) => e.doc.mestyp),
     actions,
     batchPlan: {
-      note: "PLAN ONLY — this tool never connects to SAP and never reprocesses. A human executes (or not) in BD87 after fixing causes and confirming duplicates.",
+      note: "PLAN ONLY — this tool never connects to SAP and never reprocesses. A human executes (or not) in BD87 after fixing causes and confirming duplicates."+ (incompleteEvidence ? " Incomplete/duplicate control or status evidence: no advisory batches emitted." : ""),
       batchSize, batches, exclusions,
     },
     diff: previous ? diffClusters(analyze({ ...previous, config: { ...previous.config, ...cfg } }, asOfMs), clusters) : null,
