@@ -1,0 +1,42 @@
+// Private, offline smoke of the exact built package (not source imports).
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+const root=mkdtempSync(join(tmpdir(),'idoc-installed-'));
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const npm=(args)=>spawnSync(process.platform==='win32'?'npm.cmd':'npm',args,{encoding:'utf8',timeout:60000,windowsHide:true});
+const check=(r)=>assert.equal(r.status,0,r.stderr||r.stdout);
+const controlHead='DOCNUM,DIRECT,STATUS,MESTYP,IDOCTP,SNDPRN,RCVPRN,SNDPOR,RCVPOR,CREDAT,CRETIM,EXTERNAL_REFERENCE\n';
+const control='1,2,64,FICTION,X01,TEST,SYS,EDI,SYS,20261230,080000,\n';
+const historyHead='DOCNUM,STATUS,STATXT,STACOD,LOGDAT,LOGTIM,UNAME\n';
+const status='1,64,fixture,,20261230,080000,FIXTURE\n';
+try{
+ // CI runs npm test (including the build) immediately before this script.
+ const pack=npm(['pack','--ignore-scripts','--pack-destination',root,'--json']);check(pack);
+ const info=JSON.parse(pack.stdout)[0],tar=join(root,info.filename),install=join(root,'install');mkdirSync(install);
+ const result=npm(['install','--prefix',install,'--offline','--ignore-scripts','--no-audit','--no-fund',tar]);check(result);
+ const mod=join(install,'node_modules','sap-idoc-triage'),manifest=JSON.parse(readFileSync(join(mod,'package.json'),'utf8'));
+ assert.equal(manifest.version,info.version);
+ const cli=join(mod,manifest.bin['sap-idoc-triage']);
+ for(const [name,rows,hist,wanted,ids,code] of [
+  ['valid',control,status,'HEALTHY',['1'],0],
+  ['empty-history',control,'','INCOMPLETE',[],1],
+  ['duplicate',control+control,status,'INCOMPLETE',[],1],
+  ['invalid-direction-status',control.replace('1,2,64,','1,0,164,'),status,'ATTENTION',[],1],
+ ]){
+  const input=join(root,name),out=join(root,name+'-report');mkdirSync(input);
+  const controlPath=join(input,'edidc.csv'),historyPath=join(input,'edids.csv');
+  writeFileSync(controlPath,controlHead+rows);writeFileSync(historyPath,historyHead+hist);
+  const before=[controlPath,historyPath].map(p=>sha(readFileSync(p)));
+  const r=spawnSync(process.execPath,[cli,'analyze',input,'--out',out,'--as-of','2026-12-30T09:00:00Z'],{encoding:'utf8',timeout:15000});
+  assert.equal(r.status,code,r.stderr||r.stdout);
+  const report=JSON.parse(readFileSync(join(out,'idoc-triage-report.json'),'utf8'));
+  assert.equal(report.verdict,wanted);assert.deepEqual(report.batchPlan.batches.flatMap(b=>b.docnums),ids);
+  assert.deepEqual([controlPath,historyPath].map(p=>sha(readFileSync(p))),before);
+  console.log(name,wanted,'batch IDs',ids.length,'source unchanged');
+ }
+ console.log('Exact installed package SHA-256:',sha(readFileSync(tar)));
+}finally{rmSync(root,{recursive:true,force:true});}
